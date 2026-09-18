@@ -1,8 +1,12 @@
 # Raindrop.io MCP server
 
-A small, auditable local Python MCP server for searching and managing bookmarks
-through the official Raindrop.io REST API. It is an unofficial integration that
-uses the MCP Python SDK, `httpx`, and stdio transport.
+A small local Python MCP server I built to search and manage my Raindrop.io
+bookmarks from AI tools without exposing more account functionality than
+necessary.
+
+I wanted the interface to stay deliberately small and auditable: a handful of
+explicit read/write tools, credentials kept outside the repository, and tests
+that never touch a real account.
 
 ## Tools
 
@@ -14,6 +18,18 @@ uses the MCP Python SDK, `httpx`, and stdio transport.
 | `get_bookmark` | Read | Get one bookmark by ID. |
 | `create_bookmark` | Write | Create a bookmark. |
 | `update_bookmark` | Write | Update supplied fields on a bookmark. |
+
+## Design decisions
+
+- **Small, explicit tool surface:** each operation has a clear purpose and
+  read/write boundary.
+- **Official REST API:** the server talks directly to Raindrop.io rather than
+  adding another integration layer.
+- **Credentials via environment only:** tokens stay outside the repository and
+  tool arguments.
+- **No implicit reads after writes:** mutations return compact acknowledgements
+  without making a second API request.
+- **Fake transports in tests:** the test suite never touches a real account.
 
 ## Requirements
 
@@ -65,45 +81,27 @@ approval_mode = "approve"
 approval_mode = "approve"
 ```
 
-Restart Codex after saving the configuration. Read tools are approved by the
-per-tool settings; create and update remain subject to write approval.
-
-Running `uv run --env-file .env raindrop-mcp` directly starts the stdio server
-and waits for an MCP host. The server must not print application output to
-stdout because stdout carries MCP protocol messages.
-
-## Tool behavior
-
-- Collection ID `0` searches all bookmarks.
-- `list_tags` defaults to all collections (`collection_id=0`); pass a collection
-  ID to scope the API request. Child collections are not fetched separately.
-  Results contain `items: [{"tag": "api", "count": 100}]` and a top-level
-  `count` representing the number of tags, not bookmarks.
-- Omit `query` to list bookmarks, or provide Raindrop.io's native search syntax.
-- Search pages are zero-indexed, default to 20 items, and allow at most 50.
-- Searches default to relevance; listings default to newest first.
-- Search returns compact bookmark summaries; use `get_bookmark` for detail.
-- An omitted `important` field is returned as `false`; explicit non-boolean
-  values still fail response validation.
-- Heavy API metadata such as media, cache data, and highlights is omitted from
-  MCP responses.
-- Create and update map `collection_id` to Raindrop.io's
-  `{"collection": {"$id": ...}}` request shape.
-- Write tools do not perform implicit follow-up reads. `update_bookmark`
-  returns a compact acknowledgement (`id`, `updated`, and `updated_fields`)
-  instead of exposing the full Raindrop.io update response.
-- MCP tool annotations describe read, mutation, idempotency, and external-service
-  behavior to clients. These annotations are hints, not access controls.
-- `parse_metadata` and `reparse_metadata` map to the official `pleaseParse: {}`
-  request field.
+Restart Codex after saving. The listed read tools are approved automatically;
+create and update still require write approval.
 
 ## Security
 
-- The server reads credentials only from `RAINDROP_ACCESS_TOKEN`.
 - `.env` and other local environment files are ignored by Git; only the empty
   `.env.example` template is tracked.
 - API response bodies are not included in raised error messages.
-- Tests use fake tokens and `httpx.MockTransport`; they never call Raindrop.io.
+
+## Tool behavior
+
+- Omit `query` to list bookmarks, or provide Raindrop.io's native search syntax.
+- Searches default to relevance; listings default to newest first.
+- Search results are compact summaries; use `get_bookmark` for full detail.
+- Write tools do not perform implicit follow-up reads and return compact
+  acknowledgements instead of full API responses.
+- MCP tool annotations describe read and mutation behavior, but are hints rather
+  than access controls.
+
+See [Tool behavior](docs/tool-behavior.md) for pagination, collection semantics,
+request mappings, and response shapes.
 
 ## Test
 

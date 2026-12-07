@@ -7,13 +7,20 @@ from types import TracebackType
 from typing import Any
 
 import httpx
+from mcp.server.mcpserver.exceptions import ToolError
 
 API_BASE_URL = "https://api.raindrop.io/rest/v1/"
 ACCESS_TOKEN_ENV = "RAINDROP_ACCESS_TOKEN"
 
 
-class RaindropAPIError(RuntimeError):
+# The MCP SDK passes the text of a ToolError to the client; of any other exception the
+# client sees only "Error executing tool <name>".
+class RaindropAPIError(ToolError):
     """An error safe to return without leaking credentials or response data."""
+
+
+class InvalidArgumentError(ToolError, ValueError):
+    """An invalid tool argument, with a message the client may see."""
 
 
 class RaindropClient:
@@ -135,9 +142,9 @@ class RaindropClient:
     ) -> dict[str, Any]:
         """List bookmarks or search with Raindrop.io's native syntax."""
         if page < 0:
-            raise ValueError("Page must be zero or greater.")
+            raise InvalidArgumentError("Page must be zero or greater.")
         if not 1 <= per_page <= 50:
-            raise ValueError("per_page must be between 1 and 50.")
+            raise InvalidArgumentError("per_page must be between 1 and 50.")
 
         normalized_query = query.strip() if query is not None else ""
         effective_sort = sort or ("score" if normalized_query else "-created")
@@ -176,7 +183,7 @@ class RaindropClient:
     ) -> dict[str, Any]:
         """Create one bookmark and return the API response."""
         if not link.strip():
-            raise ValueError("Bookmark link must not be empty.")
+            raise InvalidArgumentError("Bookmark link must not be empty.")
 
         payload = self._bookmark_payload(
             link=link,
@@ -210,7 +217,7 @@ class RaindropClient:
         """Update selected fields on one bookmark."""
         self._validate_bookmark_id(bookmark_id)
         if link is not None and not link.strip():
-            raise ValueError("Bookmark link must not be empty.")
+            raise InvalidArgumentError("Bookmark link must not be empty.")
 
         payload = self._bookmark_payload(
             link=link,
@@ -225,7 +232,7 @@ class RaindropClient:
         if reparse_metadata:
             payload["pleaseParse"] = {}
         if not payload:
-            raise ValueError("At least one bookmark field must be provided.")
+            raise InvalidArgumentError("At least one bookmark field must be provided.")
 
         return await self._request(
             "PUT",
@@ -247,7 +254,7 @@ class RaindropClient:
     @staticmethod
     def _validate_bookmark_id(bookmark_id: int) -> None:
         if bookmark_id <= 0:
-            raise ValueError("bookmark_id must be a positive integer.")
+            raise InvalidArgumentError("bookmark_id must be a positive integer.")
 
     @staticmethod
     def _bookmark_payload(

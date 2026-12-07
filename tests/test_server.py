@@ -281,6 +281,34 @@ async def test_server_rejects_invalid_tag_responses(items: object) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "arguments", "message"),
+    [
+        (401, {"query": "MCP"}, "Raindrop.io API request failed with status 401."),
+        (200, {"per_page": 51}, "per_page must be between 1 and 50."),
+    ],
+)
+async def test_server_returns_the_text_of_anticipated_errors(
+    status: int,
+    arguments: dict[str, object],
+    message: str,
+) -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(status, json={"errorMessage": "private-detail"})
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool("search_bookmarks", arguments)
+
+    assert result.is_error
+    assert [block.text for block in result.content] == [
+        f"Error executing tool search_bookmarks: {message}"
+    ]
+    assert "private-detail" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
 async def test_server_compacts_collections() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         item = (

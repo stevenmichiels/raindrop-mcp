@@ -99,6 +99,10 @@ create and update still require write approval.
   acknowledgements instead of full API responses.
 - MCP tool annotations describe read and mutation behavior, but are hints rather
   than access controls.
+- Raindrop.io API errors and invalid arguments come back as the tool's error text,
+  such as `Error executing tool search_bookmarks: Raindrop.io API request failed with
+  status 401.` Of any other exception the client sees only `Error executing tool
+  <name>`, and the server logs the traceback at ERROR.
 
 See [Tool behavior](docs/tool-behavior.md) for pagination, collection semantics,
 request mappings, and response shapes.

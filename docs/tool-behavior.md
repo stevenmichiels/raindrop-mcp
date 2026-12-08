@@ -6,6 +6,9 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
 ## Collections and tags
 
 - Collection ID `0` targets all bookmarks.
+- `list_collections` joins `GET /collections` (root collections) and, by default,
+  `GET /collections/childrens`. The latter also returns the root collections, so
+  the tool skips those to list each collection once.
 - `list_tags` defaults to all collections (`collection_id=0`). Pass a collection
   ID to scope the API request; child collections are not fetched separately.
 - Tag results contain `items: [{"tag": "api", "count": 100}]`. The top-level

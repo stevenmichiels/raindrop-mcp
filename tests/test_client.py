@@ -31,10 +31,12 @@ async def test_list_collections_combines_root_and_children() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
+        root = {"_id": 1, "title": "Root"}
+        # Raindrop.io's /collections/childrens also returns the root collections.
         items = (
-            [{"_id": 1, "title": "Root"}]
+            [root]
             if request.url.path.endswith("/collections")
-            else [{"_id": 2, "title": "Child", "parent": {"$id": 1}}]
+            else [{"_id": 2, "title": "Child", "parent": {"$id": 1}}, root]
         )
         return httpx.Response(200, json={"result": True, "items": items})
 

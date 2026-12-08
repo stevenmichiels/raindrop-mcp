@@ -121,7 +121,13 @@ class RaindropClient:
 
         if include_children:
             child_payload = await self._request("GET", "collections/childrens")
-            items.extend(self._items_from(child_payload))
+            # This endpoint also returns the root collections; keep each one once.
+            root_ids = {item.get("_id") for item in items}
+            items.extend(
+                item
+                for item in self._items_from(child_payload)
+                if item.get("_id") not in root_ids
+            )
 
         return {"result": True, "items": items, "count": len(items)}
 

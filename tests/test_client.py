@@ -178,6 +178,12 @@ async def test_create_bookmark_builds_official_payload() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal seen_payload
+        if request.method == "GET":
+            assert request.url.path == "/rest/v1/collection/123"
+            return httpx.Response(
+                200,
+                json={"result": True, "item": {"_id": 123, "public": False, **OWNED}},
+            )
         assert request.method == "POST"
         assert request.url.path == "/rest/v1/raindrop"
         seen_payload = json.loads(request.content)
@@ -298,6 +304,41 @@ async def test_update_collection_checks_the_whole_parent_chain_before_a_move() -
         "GET /rest/v1/collection/1",
         "PUT /rest/v1/collection/7",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["create", "update"])
+async def test_bookmark_writes_refuse_a_public_or_shared_collection(write: str) -> None:
+    requests: list[str] = []
+    chain: dict[int, dict[str, object]] = {
+        3: {"_id": 3, "public": False, "parent": {"$id": 1}, **OWNED},
+        1: {"_id": 1, "public": True, **OWNED},
+    }
+
+    async with make_client(collection_chain_handler(chain, requests)) as client:
+        with pytest.raises(ValueError) as exc_info:
+            if write == "create":
+                await client.create_bookmark("https://example.com", collection_id=3)
+            else:
+                await client.update_bookmark(42, collection_id=3)
+
+    assert str(exc_info.value).startswith(
+        "Refused: collection 1 is public, shared or not yours"
+    )
+    assert requests == ["GET /rest/v1/collection/3", "GET /rest/v1/collection/1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collection_id", [-1, -99])
+async def test_bookmark_writes_to_system_collections_skip_the_check(
+    collection_id: int,
+) -> None:
+    requests: list[str] = []
+
+    async with make_client(collection_chain_handler({}, requests)) as client:
+        await client.update_bookmark(42, collection_id=collection_id)
+
+    assert requests == ["PUT /rest/v1/raindrop/42"]
 
 
 @pytest.mark.asyncio

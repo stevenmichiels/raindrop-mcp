@@ -355,6 +355,15 @@ async def test_server_compacts_collections() -> None:
 @pytest.mark.asyncio
 async def test_server_returns_compact_create_and_update_results() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            assert request.url.path == "/rest/v1/collection/123"
+            return httpx.Response(
+                200,
+                json={
+                    "result": True,
+                    "item": {"_id": 123, "public": False, "access": {"level": 4}},
+                },
+            )
         if request.method == "POST":
             return httpx.Response(
                 200,

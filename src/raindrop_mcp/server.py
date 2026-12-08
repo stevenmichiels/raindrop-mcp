@@ -349,7 +349,11 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
         cover: str | None = None,
         parse_metadata: bool = True,
     ) -> BookmarkItemResult:
-        """Create a bookmark; link is required and metadata parsing is enabled."""
+        """Create a bookmark; link is required and metadata parsing is enabled.
+
+        A collection_id that is public, shared or not yours, or lies under such a
+        collection, is refused.
+        """
         async with factory() as client:
             payload = await client.create_bookmark(
                 link,
@@ -381,7 +385,11 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
         cover: str | None = None,
         reparse_metadata: bool = False,
     ) -> BookmarkUpdateResult:
-        """Update only the supplied fields on one bookmark."""
+        """Update only the supplied fields on one bookmark.
+
+        A collection_id that is public, shared or not yours, or lies under such a
+        collection, is refused.
+        """
         async with factory() as client:
             await client.update_bookmark(
                 bookmark_id,

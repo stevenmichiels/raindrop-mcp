@@ -41,8 +41,11 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   owned by this account (`access.level` other than 4; levels 2 and 3 are members
   of someone else's shared collection). A response without a boolean `public` or
   an integer `access.level` also stops the move.
-- The bookmark tools make no such check: `create_bookmark` and `update_bookmark`
-  can put a bookmark in a public or shared collection.
+- `create_bookmark` and `update_bookmark` make the same check on a supplied
+  `collection_id`, starting at that collection, so no tool puts a bookmark in a
+  public or shared collection or in someone else's. Unsorted (`-1`) and Trash
+  (`-99`) are the account's own system collections and skip the check. Adding to
+  a public or shared collection on purpose is done in the Raindrop.io app.
 - A collection's `cover` is a list holding one URL in the API, so the tool sends the
   URL as `["<url>"]`. The documented API has no way to clear a cover or to search
   Raindrop.io's icon library; the tool needs a URL to an image.

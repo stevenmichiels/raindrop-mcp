@@ -203,6 +203,8 @@ class RaindropClient:
         )
         if parse_metadata:
             payload["pleaseParse"] = {}
+        if collection_id is not None:
+            await self._require_private_owned_chain(collection_id)
 
         return await self._request("POST", "raindrop", json=payload)
 
@@ -239,6 +241,8 @@ class RaindropClient:
             payload["pleaseParse"] = {}
         if not payload:
             raise InvalidArgumentError("At least one bookmark field must be provided.")
+        if collection_id is not None:
+            await self._require_private_owned_chain(collection_id)
 
         return await self._request(
             "PUT",
@@ -289,6 +293,9 @@ class RaindropClient:
         """Refuse unless the collection and every collection above it are private and
         owned by this account: Raindrop.io includes nested collections in public pages
         and sharing."""
+        # Unsorted (-1) and Trash (-99) are the account's own system collections.
+        if collection_id in (-1, -99):
+            return
         seen: set[int] = set()
         current: int | None = collection_id
         while current is not None:

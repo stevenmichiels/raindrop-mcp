@@ -230,6 +230,168 @@ async def test_update_bookmark_preserves_empty_and_false_values() -> None:
     }
 
 
+OWNED: dict[str, object] = {"access": {"level": 4}}
+
+
+def collection_chain_handler(
+    chain: dict[int, dict[str, object]],
+    requests: list[str],
+) -> httpx.MockTransport:
+    """Answer GET /collection/{id} from chain and acknowledge a PUT."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(f"{request.method} {request.url.path}")
+        if request.method == "PUT":
+            return httpx.Response(200, json={"result": True, "item": {"_id": 7}})
+        collection_id = int(request.url.path.rsplit("/", 1)[1])
+        return httpx.Response(
+            200, json={"result": True, "item": chain[collection_id]}
+        )
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.asyncio
+async def test_update_collection_builds_official_payload() -> None:
+    seen_payload: dict[str, object] | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_payload
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={"result": True, "item": {"_id": 3, "public": False, **OWNED}},
+            )
+        assert request.method == "PUT"
+        assert request.url.path == "/rest/v1/collection/7"
+        seen_payload = json.loads(request.content)
+        return httpx.Response(200, json={"result": True, "item": {"_id": 7}})
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        await client.update_collection(
+            7,
+            title="Recepten",
+            cover="https://example.com/icon.png",
+            parent_id=3,
+        )
+
+    assert seen_payload == {
+        "title": "Recepten",
+        "cover": ["https://example.com/icon.png"],
+        "parent": {"$id": 3},
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_collection_checks_the_whole_parent_chain_before_a_move() -> None:
+    requests: list[str] = []
+    chain: dict[int, dict[str, object]] = {
+        3: {"_id": 3, "public": False, "parent": {"$id": 1}, **OWNED},
+        1: {"_id": 1, "public": False, **OWNED},
+    }
+
+    async with make_client(collection_chain_handler(chain, requests)) as client:
+        await client.update_collection(7, parent_id=3)
+
+    assert requests == [
+        "GET /rest/v1/collection/3",
+        "GET /rest/v1/collection/1",
+        "PUT /rest/v1/collection/7",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_update_collection_sends_no_reads_without_a_move() -> None:
+    requests: list[str] = []
+
+    async with make_client(collection_chain_handler({}, requests)) as client:
+        await client.update_collection(7, title="Recepten")
+
+    assert requests == ["PUT /rest/v1/collection/7"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ancestor",
+    [
+        {"_id": 1, "public": True, **OWNED},
+        {"_id": 1, "public": False, "collaborators": {"$id": 5}, **OWNED},
+        # Member access to someone else's shared collection, without collaborators.
+        {"_id": 1, "public": False, "access": {"level": 3}},
+        {"_id": 1, "public": False, "access": {"level": 2}},
+        {"_id": 1, "public": False, "access": {"level": 1}},
+    ],
+)
+async def test_update_collection_refuses_a_move_under_a_public_shared_or_foreign_chain(
+    ancestor: dict[str, object],
+) -> None:
+    requests: list[str] = []
+    chain: dict[int, dict[str, object]] = {
+        3: {"_id": 3, "public": False, "parent": {"$id": 1}, **OWNED},
+        1: ancestor,
+    }
+
+    async with make_client(collection_chain_handler(chain, requests)) as client:
+        with pytest.raises(ValueError) as exc_info:
+            await client.update_collection(7, parent_id=3)
+
+    assert str(exc_info.value).startswith(
+        "Refused: collection 1 is public, shared or not yours"
+    )
+    assert not any(request.startswith("PUT") for request in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parent",
+    [
+        {"_id": 3, **OWNED},
+        {"_id": 3, "public": "false", **OWNED},
+        {"_id": 3, "public": False},
+        {"_id": 3, "public": False, "access": {"level": "4"}},
+        {"_id": 3, "public": False, "parent": "1", **OWNED},
+        {"_id": 3, "public": False, "parent": {"$id": 3}, **OWNED},
+    ],
+)
+async def test_update_collection_stops_a_move_on_an_unexpected_chain(
+    parent: dict[str, object],
+) -> None:
+    requests: list[str] = []
+
+    async with make_client(collection_chain_handler({3: parent}, requests)) as client:
+        with pytest.raises(RaindropAPIError):
+            await client.update_collection(7, parent_id=3)
+
+    assert not any(request.startswith("PUT") for request in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("collection_id", "kwargs", "message"),
+    [
+        (7, {}, "At least one collection field must be provided."),
+        (0, {"title": "Recepten"}, "collection_id must be a positive integer."),
+        (-1, {"title": "Recepten"}, "collection_id must be a positive integer."),
+        (7, {"parent_id": 0}, "parent_id must be a positive integer."),
+        (7, {"title": "  "}, "Collection title must not be empty."),
+        (7, {"cover": ""}, "Collection cover must not be empty."),
+    ],
+)
+async def test_update_collection_rejects_invalid_arguments(
+    collection_id: int,
+    kwargs: dict[str, object],
+    message: str,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("No request should be sent.")
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError) as exc_info:
+            await client.update_collection(collection_id, **kwargs)
+
+    assert str(exc_info.value) == message
+
+
 @pytest.mark.asyncio
 async def test_api_errors_do_not_expose_token_or_response_body() -> None:
     def handler(request: httpx.Request) -> httpx.Response:

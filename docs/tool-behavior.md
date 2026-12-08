@@ -30,6 +30,26 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   full Raindrop.io response.
 - `parse_metadata` and `reparse_metadata` map to the official `pleaseParse: {}`
   request field.
+- `update_collection` sends `PUT /collection/{id}` with only `title`, `cover` and
+  `parent_id`. It leaves out `public` and the display fields `view`, `sort` and
+  `expanded`.
+- Raindrop.io includes nested collections in a public page and in a shared
+  collection, so a move can expose a collection's bookmarks without touching its
+  own `public` field. Before the `PUT`, `update_collection` reads the new parent
+  and every collection above it with `GET /collection/{id}`, and refuses the move
+  if any of them is public (`public: true`), shared (has `collaborators`), or not
+  owned by this account (`access.level` other than 4; levels 2 and 3 are members
+  of someone else's shared collection). A response without a boolean `public` or
+  an integer `access.level` also stops the move.
+- The bookmark tools make no such check: `create_bookmark` and `update_bookmark`
+  can put a bookmark in a public or shared collection.
+- A collection's `cover` is a list holding one URL in the API, so the tool sends the
+  URL as `["<url>"]`. The documented API has no way to clear a cover or to search
+  Raindrop.io's icon library; the tool needs a URL to an image.
+- `parent_id` maps to `{"parent": {"$id": ...}}`. The API documents no value that
+  moves a collection back to the root, so the tool does not offer it.
+- `update_collection` returns `id`, `updated`, and `updated_fields` like
+  `update_bookmark`.
 
 ## Transport
 

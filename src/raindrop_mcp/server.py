@@ -117,6 +117,14 @@ class BookmarkUpdateResult(TypedDict):
     updated_fields: list[str]
 
 
+class CollectionUpdateResult(TypedDict):
+    """Compact confirmation for a successful collection update."""
+
+    id: int
+    updated: bool
+    updated_fields: list[str]
+
+
 def _response_items(
     payload: dict[str, Any],
     *,
@@ -406,6 +414,37 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
             "id": bookmark_id,
             "updated": True,
             "updated_fields": updated_fields,
+        }
+
+    @server.tool(annotations=UPDATE_TOOL_ANNOTATIONS)
+    async def update_collection(
+        collection_id: int,
+        title: str | None = None,
+        cover: str | None = None,
+        parent_id: int | None = None,
+    ) -> CollectionUpdateResult:
+        """Rename a collection, set its cover image URL, or move it under another
+        collection.
+
+        Only the supplied fields change. parent_id moves the collection into that
+        collection; moving it back to the root is not supported. A move under a
+        collection that is public, shared or not yours is refused, because
+        Raindrop.io includes nested collections in public pages and sharing.
+        """
+        async with factory() as client:
+            await client.update_collection(
+                collection_id,
+                title=title,
+                cover=cover,
+                parent_id=parent_id,
+            )
+        updated_values = {"title": title, "cover": cover, "parent_id": parent_id}
+        return {
+            "id": collection_id,
+            "updated": True,
+            "updated_fields": [
+                name for name, value in updated_values.items() if value is not None
+            ],
         }
 
     return server

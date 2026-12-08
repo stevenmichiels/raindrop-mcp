@@ -246,6 +246,86 @@ class RaindropClient:
             json=payload,
         )
 
+    async def update_collection(
+        self,
+        collection_id: int,
+        *,
+        title: str | None = None,
+        cover: str | None = None,
+        parent_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Update selected fields on one collection."""
+        if collection_id <= 0:
+            raise InvalidArgumentError("collection_id must be a positive integer.")
+        if parent_id is not None and parent_id <= 0:
+            raise InvalidArgumentError("parent_id must be a positive integer.")
+        if title is not None and not title.strip():
+            raise InvalidArgumentError("Collection title must not be empty.")
+        if cover is not None and not cover.strip():
+            raise InvalidArgumentError("Collection cover must not be empty.")
+
+        payload: dict[str, Any] = {}
+        if title is not None:
+            payload["title"] = title
+        if cover is not None:
+            # Raindrop.io keeps a collection's cover as a list with one URL.
+            payload["cover"] = [cover]
+        if parent_id is not None:
+            payload["parent"] = {"$id": parent_id}
+        if not payload:
+            raise InvalidArgumentError(
+                "At least one collection field must be provided."
+            )
+        if parent_id is not None:
+            await self._require_private_owned_chain(parent_id)
+
+        return await self._request(
+            "PUT",
+            f"collection/{collection_id}",
+            json=payload,
+        )
+
+    async def _require_private_owned_chain(self, collection_id: int) -> None:
+        """Refuse unless the collection and every collection above it are private and
+        owned by this account: Raindrop.io includes nested collections in public pages
+        and sharing."""
+        seen: set[int] = set()
+        current: int | None = collection_id
+        while current is not None:
+            if current in seen:
+                raise RaindropAPIError(
+                    "Raindrop.io API returned a cycle of parent collections."
+                )
+            seen.add(current)
+            item = (await self._request("GET", f"collection/{current}")).get("item")
+            access = item.get("access") if isinstance(item, dict) else None
+            level = access.get("level") if isinstance(access, dict) else None
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("public"), bool)
+                or type(level) is not int
+            ):
+                raise RaindropAPIError(
+                    "Raindrop.io API returned an unexpected collection response."
+                )
+            # The API documents collaborators as present only on a shared collection,
+            # and access level 4 as the owner; 1 to 3 are public or member access.
+            if item["public"] or "collaborators" in item or level != 4:
+                raise InvalidArgumentError(
+                    f"Refused: collection {current} is public, shared or not yours, "
+                    "so this change would expose bookmarks to others. Make it in "
+                    "the Raindrop.io app instead."
+                )
+            parent = item.get("parent")
+            if parent is None:
+                current = None
+            elif isinstance(parent, dict) and type(parent.get("$id")) is int:
+                current = parent["$id"]
+            else:
+                raise RaindropAPIError(
+                    "Raindrop.io API returned an unexpected collection response."
+                )
+
     @staticmethod
     def _items_from(payload: dict[str, Any]) -> list[dict[str, Any]]:
         items = payload.get("items")

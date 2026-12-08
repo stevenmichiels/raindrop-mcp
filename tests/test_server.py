@@ -29,6 +29,7 @@ async def test_server_exposes_required_tools() -> None:
         "get_bookmark",
         "create_bookmark",
         "update_bookmark",
+        "update_collection",
     }
     assert {
         name: tool.annotations.model_dump(by_alias=True, exclude_none=True)
@@ -45,6 +46,12 @@ async def test_server_exposes_required_tools() -> None:
             "openWorldHint": True,
         },
         "update_bookmark": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "update_collection": {
             "readOnlyHint": False,
             "destructiveHint": True,
             "idempotentHint": False,
@@ -402,6 +409,34 @@ async def test_server_returns_compact_create_and_update_results() -> None:
 
 
 @pytest.mark.asyncio
+async def test_server_returns_compact_collection_update_result() -> None:
+    seen_request: httpx.Request | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_request
+        seen_request = request
+        return httpx.Response(200, json={"result": True, "item": {"_id": 7}})
+
+    transport = httpx.MockTransport(handler)
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "update_collection",
+            {"collection_id": 7, "cover": "https://example.com/icon.png"},
+        )
+
+    assert result.structured_content == {
+        "id": 7,
+        "updated": True,
+        "updated_fields": ["cover"],
+    }
+    assert seen_request is not None
+    assert seen_request.method == "PUT"
+    assert seen_request.url.path == "/rest/v1/collection/7"
+
+
+@pytest.mark.asyncio
 async def test_module_entry_point_serves_tools_over_stdio() -> None:
     parameters = StdioServerParameters(
         command=sys.executable,
@@ -419,4 +454,5 @@ async def test_module_entry_point_serves_tools_over_stdio() -> None:
         "get_bookmark",
         "create_bookmark",
         "update_bookmark",
+        "update_collection",
     }

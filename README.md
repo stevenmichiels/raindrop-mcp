@@ -18,6 +18,7 @@ that never touch a real account.
 | `get_bookmark` | Read | Get one bookmark by ID. |
 | `create_bookmark` | Write | Create a bookmark. |
 | `update_bookmark` | Write | Update supplied fields on a bookmark. |
+| `update_collection` | Write | Rename a collection, set its cover, or move it under another collection. |
 
 ## Design decisions
 

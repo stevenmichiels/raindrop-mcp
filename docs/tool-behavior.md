@@ -18,9 +18,9 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
 
 - Search pages are zero-indexed, default to 20 items, and allow at most 50.
 - `count` is the number of items on the page. `total` is the `count` field of
-  `GET /raindrops/{id}`, which the developer docs do not describe, or `null` when it is
-  missing. `has_more` compares the page with `total`, or without one says whether the
-  page is full.
+  `GET /raindrops/{id}`, which the developer docs do not describe but the live API
+  sends, or `null` when it is missing. `has_more` compares the page with `total`, or
+  without one says whether the page is full.
 - `include_excerpt` adds each bookmark's `excerpt`, cut to 300 characters, from the
   same response; Raindrop.io allows 10,000.
 - The `search_bookmarks` description lists the query operators of
@@ -71,9 +71,9 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   `parent`, and always `public: false`, because the docs state no default for
   `public`. A `parent_id` goes through the same check as a move, and the tool
   returns `id`, `title` and `parent_id` without reading the collection back.
-- Whether a new root collection shows in the app's sidebar right away is not
-  documented: the sidebar orders collections in the user's `groups`, which the API
-  documents only as a field of the user.
+- The docs do not say where a new root collection shows in the app, whose sidebar
+  orders collections in the user's `groups`. In a live check it showed right away, in
+  the user's existing group.
 
 ## Adding tags in bulk
 
@@ -91,9 +91,10 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   - `applied`: the response's `modified` count equals the number of bookmarks sent.
   - `unconfirmed`: `modified` is lower or missing, or the request failed with a
     timeout, another network error or a 5xx, after which it may still have gone
-    through. The docs do not define `modified`, so a bookmark in another collection
-    and one that already had the tags may both lower it; the tool does not know which
-    bookmarks changed. The agent checks them with `get_bookmark` before sending them
+    through. The docs do not define `modified`. Against the live API it counted the
+    bookmarks sent that are in that collection, including those that already had the
+    tags, and 0 for bookmarks named with the wrong collection, which kept their tags.
+    The agent checks unconfirmed bookmarks with `get_bookmark` before sending them
     again: a search in the given collection would miss a bookmark whose
     `collection_id` was wrong.
   - `not_applied`: refused with a 4xx or `result: false`, or not sent after a
@@ -116,9 +117,10 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   `update_collection` does for a move, so no bookmark ends up in a public or shared
   collection or in someone else's.
 - `confirmed` is true when the response's `modified` count equals the number of
-  bookmarks sent. Otherwise the agent checks them with `get_bookmark`. Sending a
-  move again is harmless: a bookmark already moved is no longer in the source
-  collection.
+  bookmarks sent. Against the live API, a move that named the wrong source collection
+  reported 0 and moved nothing. Otherwise the agent checks them with `get_bookmark`.
+  Sending a move again is harmless: a bookmark already moved is no longer in the
+  source collection.
 
 ## Transport
 

@@ -560,13 +560,13 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
         search_bookmarks) and the tags to add, so bookmarks can get different tags.
         The server sends one Raindrop.io bulk update per collection and tag set, in
         turn, and stops at the first failure. applied: Raindrop.io reports as many
-        modified bookmarks as were sent. unconfirmed: it reports fewer or no count,
-        for example for a bookmark that is in another collection or already had the
-        tags, or the request failed after it may have gone through, as with a
-        timeout; check those bookmarks with get_bookmark, which shows their current
-        tags and collection, before sending them again. not_applied: refused or
-        never sent; send them again. If the first
-        update is refused, nothing changed and the tool returns the error.
+        modified bookmarks as were sent; it counts a bookmark that already had the
+        tags too. unconfirmed: it reports fewer or no count, as for a bookmark that
+        is not in that collection, which keeps its tags, or the request failed after
+        it may have gone through, as with a timeout; check those bookmarks with
+        get_bookmark, which shows their current tags and collection, before sending
+        them again. not_applied: refused or never sent; send them again. If the
+        first update is refused, nothing changed and the tool returns the error.
         """
         groups: list[TagAdditionGroup] = [
             {"collection_id": collection_id, "tags": tags, "bookmark_ids": ids}

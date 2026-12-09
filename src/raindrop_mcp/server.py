@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Callable, Iterable
 from typing import Any, Literal
 
 from mcp.server import MCPServer
 from mcp_types import ToolAnnotations
 from typing_extensions import TypedDict
 
-from raindrop_mcp.client import RaindropAPIError, RaindropClient, group_tag_additions
+from raindrop_mcp.client import (
+    RaindropAPIError,
+    RaindropClient,
+    group_tag_additions,
+    merge_tag_removals,
+)
 
 ClientFactory = Callable[[], RaindropClient]
 BookmarkSort = Literal[
@@ -202,6 +209,24 @@ class TagAdditionResult(TypedDict):
     error: str | None
 
 
+class TagRemoval(TypedDict):
+    """Tags to remove from one bookmark."""
+
+    bookmark_id: int
+    tags: list[str]
+
+
+class TagRemovalResult(TypedDict):
+    """Bookmarks that lost the tags, had none of them or may have lost them, removals
+    not applied, and the error that stopped the run."""
+
+    removed: list[int]
+    unchanged: list[int]
+    unconfirmed: list[int]
+    not_applied: list[TagRemoval]
+    error: str | None
+
+
 def _response_items(
     payload: dict[str, Any],
     *,
@@ -339,6 +364,22 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
             "Search and manage Raindrop.io bookmarks through the official REST API."
         ),
     )
+
+    # remove_tags_from_bookmarks reads a bookmark's tags and writes back the list, so
+    # another tag write to that bookmark in between would be lost. The tools that
+    # write tags hold a lock per bookmark ID; the server is one stdio process. Locks
+    # are taken in ID order, so calls that need several cannot deadlock. The dict
+    # keeps one lock per bookmark ever written, a few thousand.
+    tag_locks: dict[int, asyncio.Lock] = {}
+
+    @contextlib.asynccontextmanager
+    async def locked_tags(bookmark_ids: Iterable[int]) -> AsyncIterator[None]:
+        async with contextlib.AsyncExitStack() as stack:
+            for bookmark_id in sorted(set(bookmark_ids)):
+                await stack.enter_async_context(
+                    tag_locks.setdefault(bookmark_id, asyncio.Lock())
+                )
+            yield
 
     @server.tool(annotations=READ_TOOL_ANNOTATIONS)
     async def list_collections(
@@ -517,7 +558,9 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
         A collection_id that is public, shared or not yours, or lies under such a
         collection, is refused.
         """
-        async with factory() as client:
+        async with factory() as client, locked_tags(
+            [bookmark_id] if tags is not None else []
+        ):
             await client.update_bookmark(
                 bookmark_id,
                 link=link,
@@ -582,9 +625,12 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
         async with factory() as client:
             for index, group in enumerate(groups):
                 try:
-                    payload = await client.add_tags(
-                        group["collection_id"], group["bookmark_ids"], group["tags"]
-                    )
+                    async with locked_tags(group["bookmark_ids"]):
+                        payload = await client.add_tags(
+                            group["collection_id"],
+                            group["bookmark_ids"],
+                            group["tags"],
+                        )
                 except RaindropAPIError as error:
                     if error.rejected and index == 0:
                         raise
@@ -607,6 +653,84 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
                     unconfirmed.append(sent)
         return {
             "applied": applied,
+            "unconfirmed": unconfirmed,
+            "not_applied": [],
+            "error": None,
+        }
+
+    @server.tool(annotations=UPDATE_TOOL_ANNOTATIONS)
+    async def remove_tags_from_bookmarks(
+        updates: list[TagRemoval],
+    ) -> TagRemovalResult:
+        """Remove tags from up to 50 bookmarks; their other tags stay.
+
+        Each update names a bookmark and the tags to take off it, spelled as
+        search_bookmarks shows them. Raindrop.io has no bulk update that removes
+        tags, so the server reads and rewrites one bookmark at a time, two requests
+        each, and stops at the first failure. removed: Raindrop.io's answer shows
+        those tags gone and the others kept. unchanged: the bookmark had none of
+        them, so nothing was sent. unconfirmed: the answer does not show that, or
+        the update failed after it may have gone through, as with a timeout.
+        not_applied: refused or never sent. Sending unconfirmed and not_applied
+        bookmarks again is safe, as the tool reads each bookmark first; wait a
+        minute if the error has status 429, as Raindrop.io allows 120 requests a
+        minute. If the first bookmark fails before anything may have changed, the
+        tool returns the error. Bookmarks found by searching for a tag drop out of
+        that search once it is removed: search page 0 again for the next ones.
+        """
+        removals = merge_tag_removals(
+            [(update["bookmark_id"], update["tags"]) for update in updates]
+        )
+        removed: list[int] = []
+        unchanged: list[int] = []
+        unconfirmed: list[int] = []
+        async with factory() as client:
+            for index, (bookmark_id, tags) in enumerate(removals):
+                sent = False
+                try:
+                    async with locked_tags([bookmark_id]):
+                        payload = await client.get_bookmark(bookmark_id)
+                        current = _bookmark_summary(
+                            _response_item(payload, resource="bookmark")
+                        )["tags"]
+                        kept = [tag for tag in current if tag not in tags]
+                        if len(kept) == len(current):
+                            unchanged.append(bookmark_id)
+                            continue
+                        sent = True
+                        answer = await client.update_bookmark(bookmark_id, tags=kept)
+                except RaindropAPIError as error:
+                    # After a timeout or a 5xx the update may have gone through.
+                    maybe_applied = sent and not error.rejected
+                    if index == 0 and not maybe_applied:
+                        raise
+                    if maybe_applied:
+                        unconfirmed.append(bookmark_id)
+                    rest = removals[index + 1 if maybe_applied else index :]
+                    return {
+                        "removed": removed,
+                        "unchanged": unchanged,
+                        "unconfirmed": unconfirmed,
+                        "not_applied": [
+                            {"bookmark_id": rest_id, "tags": rest_tags}
+                            for rest_id, rest_tags in rest
+                        ],
+                        "error": str(error),
+                    }
+                # The answer holds the updated bookmark; trust it, not the status.
+                item = answer.get("item")
+                tags_after = item.get("tags") if isinstance(item, dict) else None
+                if (
+                    isinstance(tags_after, list)
+                    and all(tag in tags_after for tag in kept)
+                    and not any(tag in tags_after for tag in tags)
+                ):
+                    removed.append(bookmark_id)
+                else:
+                    unconfirmed.append(bookmark_id)
+        return {
+            "removed": removed,
+            "unchanged": unchanged,
             "unconfirmed": unconfirmed,
             "not_applied": [],
             "error": None,

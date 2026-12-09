@@ -67,6 +67,13 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   moves a collection back to the root, so the tool does not offer it.
 - `update_collection` returns `id`, `updated`, and `updated_fields` like
   `update_bookmark`.
+- `create_collection` sends `POST /collection` with `title`, an optional `cover` and
+  `parent`, and always `public: false`, because the docs state no default for
+  `public`. A `parent_id` goes through the same check as a move, and the tool
+  returns `id`, `title` and `parent_id` without reading the collection back.
+- Whether a new root collection shows in the app's sidebar right away is not
+  documented: the sidebar orders collections in the user's `groups`, which the API
+  documents only as a field of the user.
 
 ## Adding tags in bulk
 

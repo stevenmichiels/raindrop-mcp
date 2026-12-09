@@ -455,6 +455,88 @@ async def test_bookmark_writes_to_system_collections_skip_the_check(
 
 
 @pytest.mark.asyncio
+async def test_create_collection_checks_the_parent_chain_and_sets_it_private() -> None:
+    requests: list[str] = []
+    payloads: list[object] = []
+    chain: dict[int, dict[str, object]] = {
+        3: {"_id": 3, "public": False, "parent": {"$id": 1}, **OWNED},
+        1: {"_id": 1, "public": False, **OWNED},
+    }
+    transport = collection_chain_handler(chain, requests)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            requests.append(f"POST {request.url.path}")
+            payloads.append(json.loads(request.content))
+            return httpx.Response(200, json={"result": True, "item": {"_id": 9}})
+        return transport.handle_request(request)
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        await client.create_collection(
+            "Kamerplanten", parent_id=3, cover="https://example.com/icon.png"
+        )
+        await client.create_collection("Recepten")
+
+    assert requests == [
+        "GET /rest/v1/collection/3",
+        "GET /rest/v1/collection/1",
+        "POST /rest/v1/collection",
+        "POST /rest/v1/collection",
+    ]
+    assert payloads == [
+        {
+            "title": "Kamerplanten",
+            "cover": ["https://example.com/icon.png"],
+            "parent": {"$id": 3},
+            "public": False,
+        },
+        {"title": "Recepten", "public": False},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_collection_refuses_a_parent_under_a_public_collection() -> None:
+    requests: list[str] = []
+    chain: dict[int, dict[str, object]] = {
+        3: {"_id": 3, "public": False, "parent": {"$id": 1}, **OWNED},
+        1: {"_id": 1, "public": True, **OWNED},
+    }
+
+    async with make_client(collection_chain_handler(chain, requests)) as client:
+        with pytest.raises(ValueError) as exc_info:
+            await client.create_collection("Kamerplanten", parent_id=3)
+
+    assert str(exc_info.value).startswith(
+        "Refused: collection 1 is public, shared or not yours"
+    )
+    assert requests == ["GET /rest/v1/collection/3", "GET /rest/v1/collection/1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("title", "kwargs", "message"),
+    [
+        (" ", {}, "Collection title must not be empty."),
+        ("Recepten", {"parent_id": 0}, "parent_id must be a positive integer."),
+        ("Recepten", {"cover": ""}, "Collection cover must not be empty."),
+    ],
+)
+async def test_create_collection_rejects_invalid_arguments(
+    title: str,
+    kwargs: dict[str, object],
+    message: str,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("No request should be sent.")
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError) as exc_info:
+            await client.create_collection(title, **kwargs)
+
+    assert str(exc_info.value) == message
+
+
+@pytest.mark.asyncio
 async def test_update_collection_sends_no_reads_without_a_move() -> None:
     requests: list[str] = []
 

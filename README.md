@@ -20,6 +20,7 @@ that never touch a real account.
 | `create_bookmark` | Write | Create a bookmark. |
 | `update_bookmark` | Write | Update supplied fields on a bookmark. |
 | `add_tags_to_bookmarks` | Write | Add tags to up to 100 bookmarks, keeping their other tags. |
+| `create_collection` | Write | Create a private collection, at the root or under another collection. |
 | `update_collection` | Write | Rename a collection, set its cover, or move it under another collection. |
 
 ## Design decisions

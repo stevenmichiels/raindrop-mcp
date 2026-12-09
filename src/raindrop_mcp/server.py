@@ -152,6 +152,14 @@ class CollectionUpdateResult(TypedDict):
     updated_fields: list[str]
 
 
+class CollectionCreateResult(TypedDict):
+    """Compact confirmation for a created collection."""
+
+    id: int
+    title: str
+    parent_id: int | None
+
+
 class TagAddition(TypedDict):
     """Tags to add to one bookmark, in the collection it is in."""
 
@@ -593,6 +601,29 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
             "not_applied": [],
             "error": None,
         }
+
+    @server.tool(annotations=CREATE_TOOL_ANNOTATIONS)
+    async def create_collection(
+        title: str,
+        parent_id: int | None = None,
+        cover: str | None = None,
+    ) -> CollectionCreateResult:
+        """Create a private collection at the root or under parent_id, optionally
+        with a cover image URL.
+
+        A parent_id that is public, shared or not yours, or lies under such a
+        collection, is refused.
+        """
+        async with factory() as client:
+            payload = await client.create_collection(
+                title, parent_id=parent_id, cover=cover
+            )
+        collection_id = _response_item(payload, resource="collection").get("_id")
+        if type(collection_id) is not int:
+            raise RaindropAPIError(
+                "Raindrop.io API returned an unexpected collection response."
+            )
+        return {"id": collection_id, "title": title, "parent_id": parent_id}
 
     @server.tool(annotations=UPDATE_TOOL_ANNOTATIONS)
     async def update_collection(

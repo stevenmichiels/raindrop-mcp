@@ -292,6 +292,23 @@ class RaindropClient:
             json={"ids": bookmark_ids, "tags": tags},
         )
 
+    async def create_collection(
+        self,
+        title: str,
+        *,
+        parent_id: int | None = None,
+        cover: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a private collection at the root or under a parent."""
+        payload = self._collection_payload(
+            title=title, cover=cover, parent_id=parent_id
+        )
+        # The docs state no default for public, so the request sets it.
+        payload["public"] = False
+        if parent_id is not None:
+            await self._require_private_owned_chain(parent_id)
+        return await self._request("POST", "collection", json=payload)
+
     async def update_collection(
         self,
         collection_id: int,
@@ -303,21 +320,9 @@ class RaindropClient:
         """Update selected fields on one collection."""
         if collection_id <= 0:
             raise InvalidArgumentError("collection_id must be a positive integer.")
-        if parent_id is not None and parent_id <= 0:
-            raise InvalidArgumentError("parent_id must be a positive integer.")
-        if title is not None and not title.strip():
-            raise InvalidArgumentError("Collection title must not be empty.")
-        if cover is not None and not cover.strip():
-            raise InvalidArgumentError("Collection cover must not be empty.")
-
-        payload: dict[str, Any] = {}
-        if title is not None:
-            payload["title"] = title
-        if cover is not None:
-            # Raindrop.io keeps a collection's cover as a list with one URL.
-            payload["cover"] = [cover]
-        if parent_id is not None:
-            payload["parent"] = {"$id": parent_id}
+        payload = self._collection_payload(
+            title=title, cover=cover, parent_id=parent_id
+        )
         if not payload:
             raise InvalidArgumentError(
                 "At least one collection field must be provided."
@@ -385,6 +390,30 @@ class RaindropClient:
                 "Raindrop.io API returned an unexpected collections response."
             )
         return list(items)
+
+    @staticmethod
+    def _collection_payload(
+        *,
+        title: str | None,
+        cover: str | None,
+        parent_id: int | None,
+    ) -> dict[str, Any]:
+        if parent_id is not None and parent_id <= 0:
+            raise InvalidArgumentError("parent_id must be a positive integer.")
+        if title is not None and not title.strip():
+            raise InvalidArgumentError("Collection title must not be empty.")
+        if cover is not None and not cover.strip():
+            raise InvalidArgumentError("Collection cover must not be empty.")
+
+        payload: dict[str, Any] = {}
+        if title is not None:
+            payload["title"] = title
+        if cover is not None:
+            # Raindrop.io keeps a collection's cover as a list with one URL.
+            payload["cover"] = [cover]
+        if parent_id is not None:
+            payload["parent"] = {"$id": parent_id}
+        return payload
 
     @staticmethod
     def _validate_bookmark_id(bookmark_id: int) -> None:

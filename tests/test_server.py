@@ -33,6 +33,7 @@ async def test_server_exposes_required_tools() -> None:
         "create_bookmark",
         "update_bookmark",
         "add_tags_to_bookmarks",
+        "create_collection",
         "update_collection",
     }
     assert {
@@ -57,6 +58,12 @@ async def test_server_exposes_required_tools() -> None:
             "openWorldHint": True,
         },
         "add_tags_to_bookmarks": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "create_collection": {
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
@@ -550,6 +557,36 @@ async def test_server_returns_compact_collection_update_result() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        (
+            {"_id": 9, "title": "Recepten", "count": 0, "public": False},
+            {"id": 9, "title": "Recepten", "parent_id": None},
+        ),
+        ({"title": "Recepten"}, None),
+        ({"_id": "9"}, None),
+    ],
+)
+async def test_server_returns_a_compact_create_collection_result(
+    item: dict[str, object],
+    expected: dict[str, object] | None,
+) -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"result": True, "item": item})
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool("create_collection", {"title": "Recepten"})
+
+    if expected is None:
+        assert result.is_error
+    else:
+        assert result.structured_content == expected
+
+
+@pytest.mark.asyncio
 async def test_server_returns_at_most_twenty_icon_png_urls() -> None:
     icons8 = [{"png": f"https://icons.example/{n}.png"} for n in range(15)]
     iconfinder = [
@@ -759,5 +796,6 @@ async def test_module_entry_point_serves_tools_over_stdio() -> None:
         "create_bookmark",
         "update_bookmark",
         "add_tags_to_bookmarks",
+        "create_collection",
         "update_collection",
     }

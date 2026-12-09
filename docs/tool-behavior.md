@@ -54,6 +54,34 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
 - `update_collection` returns `id`, `updated`, and `updated_fields` like
   `update_bookmark`.
 
+## Adding tags in bulk
+
+- `update_bookmark`'s `tags` replaces the bookmark's tag list; `add_tags_to_bookmarks`
+  adds tags and keeps the others.
+- It takes up to 100 updates of `bookmark_id`, `collection_id` and `tags`, groups them
+  by collection and tag set, and sends one `PUT /raindrops/{collection_id}` per group
+  with `{"ids": [...], "tags": [...]}`. Raindrop.io's bulk update appends `tags`.
+- The bulk update does not support collection `0`, so each update names the
+  bookmark's own collection. Unsorted (`-1`) is allowed, Trash (`-99`) is not.
+- Every request carries non-empty `ids` and `tags`: an empty `tags` list removes
+  every tag, and the documented API does not say what a request without `ids` changes.
+- Requests run one after the other and stop at the first failure. Each group ends up
+  in one of three lists:
+  - `applied`: the response's `modified` count equals the number of bookmarks sent.
+  - `unconfirmed`: `modified` is lower or missing, or the request failed with a
+    timeout, another network error or a 5xx, after which it may still have gone
+    through. The docs do not define `modified`, so a bookmark in another collection
+    and one that already had the tags may both lower it; the tool does not know which
+    bookmarks changed. The agent checks them with `get_bookmark` before sending them
+    again: a search in the given collection would miss a bookmark whose
+    `collection_id` was wrong.
+  - `not_applied`: refused with a 4xx or `result: false`, or not sent after a
+    failure. These can be sent again.
+- When the first request is refused, nothing changed and the tool returns the error.
+  The documented limit is 120 requests a minute, so a 429 can follow on large
+  back-to-back calls.
+- The tool adds tags only and moves no bookmark, so it makes no collection check.
+
 ## Transport
 
 Running `uv run --env-file .env raindrop-mcp` directly starts the stdio server

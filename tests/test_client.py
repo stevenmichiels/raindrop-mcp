@@ -7,8 +7,10 @@ import pytest
 
 from raindrop_mcp.client import (
     ACCESS_TOKEN_ENV,
+    MAX_TAG_ADDITIONS,
     RaindropAPIError,
     RaindropClient,
+    group_tag_additions,
 )
 
 TEST_TOKEN = "test-token-that-must-stay-private"
@@ -236,6 +238,87 @@ async def test_update_bookmark_preserves_empty_and_false_values() -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_add_tags_sends_one_bulk_update_with_ids() -> None:
+    seen: list[tuple[str, str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"result": True, "modified": 2})
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        result = await client.add_tags(123, [1, 2], ["kamerplant"])
+
+    assert result["modified"] == 2
+    assert seen == [
+        ("PUT", "/rest/v1/raindrops/123", {"ids": [1, 2], "tags": ["kamerplant"]})
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bookmark_ids", "tags"),
+    # [] tags would clear every tag; no ids would change the whole collection.
+    [([1], []), ([], ["kamerplant"])],
+)
+async def test_add_tags_refuses_empty_ids_or_tags(
+    bookmark_ids: list[int],
+    tags: list[str],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("No request should be sent.")
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError, match="must not be empty"):
+            await client.add_tags(123, bookmark_ids, tags)
+
+
+def test_group_tag_additions_groups_by_collection_and_tag_set() -> None:
+    groups = group_tag_additions(
+        [
+            (1, 10, ["b", "a"]),
+            (2, 20, ["a", "b"]),
+            (3, 10, ["a", "b", "a"]),
+            (1, 10, ["a", "b"]),
+            (4, 10, ["c"]),
+        ]
+    )
+
+    assert groups == [
+        (10, ["a", "b"], [1, 3]),
+        (20, ["a", "b"], [2]),
+        (10, ["c"], [4]),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ([], "updates must hold between 1 and 100 items."),
+        (
+            [(1, 10, ["a"])] * (MAX_TAG_ADDITIONS + 1),
+            "updates must hold between 1 and 100 items.",
+        ),
+        ([(0, 10, ["a"])], "bookmark_id must be a positive integer."),
+        ([(1, 0, ["a"])], "collection_id must be a positive integer or -1 (Unsorted)."),
+        (
+            [(1, -99, ["a"])],
+            "collection_id must be a positive integer or -1 (Unsorted).",
+        ),
+        ([(1, 10, [])], "Each update needs one or more non-empty tags."),
+        ([(1, 10, ["a", " "])], "Each update needs one or more non-empty tags."),
+    ],
+)
+def test_group_tag_additions_rejects_invalid_updates(
+    updates: list[tuple[int, int, list[str]]],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError) as exc_info:
+        group_tag_additions(updates)
+
+    assert str(exc_info.value) == message
+
+
 OWNED: dict[str, object] = {"access": {"level": 4}}
 
 
@@ -449,6 +532,37 @@ async def test_api_errors_do_not_expose_token_or_response_body() -> None:
     assert TEST_TOKEN not in error_text
     assert "Authorization was" not in error_text
     assert error_text == "Raindrop.io API request failed with status 401."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "rejected"),
+    [
+        (400, True),
+        (429, True),
+        ({"result": False}, True),
+        # The request may have gone through before these.
+        (500, False),
+        (503, False),
+        (httpx.ReadTimeout, False),
+    ],
+)
+async def test_api_errors_say_whether_raindrop_refused_the_request(
+    answer: object,
+    rejected: bool,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, type):
+            raise answer("timed out", request=request)
+        if isinstance(answer, int):
+            return httpx.Response(answer)
+        return httpx.Response(200, json=answer)
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        with pytest.raises(RaindropAPIError) as exc_info:
+            await client.add_tags(123, [1], ["kamerplant"])
+
+    assert exc_info.value.rejected is rejected
 
 
 @pytest.mark.asyncio

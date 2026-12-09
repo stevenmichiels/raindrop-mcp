@@ -9,7 +9,7 @@ from mcp.server import MCPServer
 from mcp_types import ToolAnnotations
 from typing_extensions import TypedDict
 
-from raindrop_mcp.client import RaindropAPIError, RaindropClient
+from raindrop_mcp.client import RaindropAPIError, RaindropClient, group_tag_additions
 
 ClientFactory = Callable[[], RaindropClient]
 BookmarkSort = Literal[
@@ -123,6 +123,38 @@ class CollectionUpdateResult(TypedDict):
     id: int
     updated: bool
     updated_fields: list[str]
+
+
+class TagAddition(TypedDict):
+    """Tags to add to one bookmark, in the collection it is in."""
+
+    bookmark_id: int
+    collection_id: int
+    tags: list[str]
+
+
+class TagAdditionGroup(TypedDict):
+    """Bookmarks of one collection that get the same tags in one bulk update."""
+
+    collection_id: int
+    tags: list[str]
+    bookmark_ids: list[int]
+
+
+class SentTagAdditionGroup(TagAdditionGroup):
+    """A group sent to Raindrop.io, with the modified count it reports, if any."""
+
+    modified: int | None
+
+
+class TagAdditionResult(TypedDict):
+    """Groups applied, groups whose outcome is unconfirmed, groups not applied, and
+    the error that stopped the run."""
+
+    applied: list[SentTagAdditionGroup]
+    unconfirmed: list[SentTagAdditionGroup]
+    not_applied: list[TagAdditionGroup]
+    error: str | None
 
 
 def _response_items(
@@ -422,6 +454,67 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
             "id": bookmark_id,
             "updated": True,
             "updated_fields": updated_fields,
+        }
+
+    # Adding tags removes nothing, as with a create.
+    @server.tool(annotations=CREATE_TOOL_ANNOTATIONS)
+    async def add_tags_to_bookmarks(updates: list[TagAddition]) -> TagAdditionResult:
+        """Add tags to up to 100 bookmarks; their other tags stay.
+
+        Each update names a bookmark, the collection it is in (collection_id from
+        search_bookmarks) and the tags to add, so bookmarks can get different tags.
+        The server sends one Raindrop.io bulk update per collection and tag set, in
+        turn, and stops at the first failure. applied: Raindrop.io reports as many
+        modified bookmarks as were sent. unconfirmed: it reports fewer or no count,
+        for example for a bookmark that is in another collection or already had the
+        tags, or the request failed after it may have gone through, as with a
+        timeout; check those bookmarks with get_bookmark, which shows their current
+        tags and collection, before sending them again. not_applied: refused or
+        never sent; send them again. If the first
+        update is refused, nothing changed and the tool returns the error.
+        """
+        groups: list[TagAdditionGroup] = [
+            {"collection_id": collection_id, "tags": tags, "bookmark_ids": ids}
+            for collection_id, tags, ids in group_tag_additions(
+                [
+                    (update["bookmark_id"], update["collection_id"], update["tags"])
+                    for update in updates
+                ]
+            )
+        ]
+        applied: list[SentTagAdditionGroup] = []
+        unconfirmed: list[SentTagAdditionGroup] = []
+        async with factory() as client:
+            for index, group in enumerate(groups):
+                try:
+                    payload = await client.add_tags(
+                        group["collection_id"], group["bookmark_ids"], group["tags"]
+                    )
+                except RaindropAPIError as error:
+                    if error.rejected and index == 0:
+                        raise
+                    if not error.rejected:
+                        # It may have gone through, as after a timeout.
+                        unconfirmed.append({**group, "modified": None})
+                    return {
+                        "applied": applied,
+                        "unconfirmed": unconfirmed,
+                        "not_applied": groups[index if error.rejected else index + 1 :],
+                        "error": str(error),
+                    }
+                modified = payload.get("modified")
+                if type(modified) is not int:
+                    modified = None
+                sent: SentTagAdditionGroup = {**group, "modified": modified}
+                if modified == len(group["bookmark_ids"]):
+                    applied.append(sent)
+                else:
+                    unconfirmed.append(sent)
+        return {
+            "applied": applied,
+            "unconfirmed": unconfirmed,
+            "not_applied": [],
+            "error": None,
         }
 
     @server.tool(annotations=UPDATE_TOOL_ANNOTATIONS)

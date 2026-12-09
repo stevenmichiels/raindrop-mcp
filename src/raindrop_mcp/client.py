@@ -11,12 +11,22 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 API_BASE_URL = "https://api.raindrop.io/rest/v1/"
 ACCESS_TOKEN_ENV = "RAINDROP_ACCESS_TOKEN"
+MAX_TAG_ADDITIONS = 100
 
 
 # The MCP SDK passes the text of a ToolError to the client; of any other exception the
 # client sees only "Error executing tool <name>".
 class RaindropAPIError(ToolError):
-    """An error safe to return without leaking credentials or response data."""
+    """An error safe to return without leaking credentials or response data.
+
+    rejected is True when Raindrop.io refused the request, with a 4xx status or result
+    false, so it changed nothing; after a timeout or a 5xx a write may have gone
+    through.
+    """
+
+    def __init__(self, message: str, *, rejected: bool = False) -> None:
+        super().__init__(message)
+        self.rejected = rejected
 
 
 class InvalidArgumentError(ToolError, ValueError):
@@ -91,7 +101,8 @@ class RaindropClient:
 
         if response.is_error:
             raise RaindropAPIError(
-                f"Raindrop.io API request failed with status {response.status_code}."
+                f"Raindrop.io API request failed with status {response.status_code}.",
+                rejected=response.is_client_error,
             ) from None
 
         try:
@@ -106,7 +117,9 @@ class RaindropClient:
                 "Raindrop.io API returned an unexpected response."
             )
         if payload.get("result") is False:
-            raise RaindropAPIError("Raindrop.io API rejected the request.")
+            raise RaindropAPIError(
+                "Raindrop.io API rejected the request.", rejected=True
+            )
 
         return payload
 
@@ -250,6 +263,24 @@ class RaindropClient:
             json=payload,
         )
 
+    async def add_tags(
+        self,
+        collection_id: int,
+        bookmark_ids: list[int],
+        tags: list[str],
+    ) -> dict[str, Any]:
+        """Append tags to some bookmarks of one collection, keeping their other tags,
+        with one bulk update."""
+        # An empty tags list would remove every tag, and a missing ids list would
+        # change every bookmark in the collection.
+        if not bookmark_ids or not tags:
+            raise InvalidArgumentError("bookmark_ids and tags must not be empty.")
+        return await self._request(
+            "PUT",
+            f"raindrops/{collection_id}",
+            json={"ids": bookmark_ids, "tags": tags},
+        )
+
     async def update_collection(
         self,
         collection_id: int,
@@ -375,3 +406,32 @@ class RaindropClient:
         if collection_id is not None:
             payload["collection"] = {"$id": collection_id}
         return payload
+
+
+def group_tag_additions(
+    updates: list[tuple[int, int, list[str]]],
+) -> list[tuple[int, list[str], list[int]]]:
+    """Check (bookmark_id, collection_id, tags) additions and group them by collection
+    and tag set, in the order first seen: each group is one bulk update."""
+    if not 1 <= len(updates) <= MAX_TAG_ADDITIONS:
+        raise InvalidArgumentError(
+            f"updates must hold between 1 and {MAX_TAG_ADDITIONS} items."
+        )
+    groups: dict[tuple[int, tuple[str, ...]], list[int]] = {}
+    for bookmark_id, collection_id, tags in updates:
+        if bookmark_id <= 0:
+            raise InvalidArgumentError("bookmark_id must be a positive integer.")
+        # The bulk update does not support 0 (all bookmarks); Trash (-99) is left out.
+        if collection_id <= 0 and collection_id != -1:
+            raise InvalidArgumentError(
+                "collection_id must be a positive integer or -1 (Unsorted)."
+            )
+        if not tags or any(not tag.strip() for tag in tags):
+            raise InvalidArgumentError("Each update needs one or more non-empty tags.")
+        bookmark_ids = groups.setdefault((collection_id, tuple(sorted(set(tags)))), [])
+        if bookmark_id not in bookmark_ids:
+            bookmark_ids.append(bookmark_id)
+    return [
+        (collection_id, list(tags), bookmark_ids)
+        for (collection_id, tags), bookmark_ids in groups.items()
+    ]

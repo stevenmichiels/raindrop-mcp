@@ -33,6 +33,7 @@ async def test_server_exposes_required_tools() -> None:
         "create_bookmark",
         "update_bookmark",
         "add_tags_to_bookmarks",
+        "move_bookmarks",
         "create_collection",
         "update_collection",
     }
@@ -60,6 +61,12 @@ async def test_server_exposes_required_tools() -> None:
         "add_tags_to_bookmarks": {
             "readOnlyHint": False,
             "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "move_bookmarks": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
             "idempotentHint": False,
             "openWorldHint": True,
         },
@@ -558,6 +565,38 @@ async def test_server_returns_compact_collection_update_result() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("answer", "modified", "confirmed"),
+    [
+        ({"result": True, "modified": 2}, 2, True),
+        ({"result": True, "modified": 1}, 1, False),
+        ({"result": True}, None, False),
+    ],
+)
+async def test_server_reports_whether_a_move_is_confirmed(
+    answer: dict[str, object],
+    modified: int | None,
+    confirmed: bool,
+) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=answer))
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "move_bookmarks",
+            {"collection_id": 10, "bookmark_ids": [5, 6, 5], "to_collection_id": -1},
+        )
+
+    assert result.structured_content == {
+        "collection_id": 10,
+        "to_collection_id": -1,
+        "bookmark_ids": [5, 6],
+        "modified": modified,
+        "confirmed": confirmed,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("item", "expected"),
     [
         (
@@ -796,6 +835,7 @@ async def test_module_entry_point_serves_tools_over_stdio() -> None:
         "create_bookmark",
         "update_bookmark",
         "add_tags_to_bookmarks",
+        "move_bookmarks",
         "create_collection",
         "update_collection",
     }

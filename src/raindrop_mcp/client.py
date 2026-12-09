@@ -12,7 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 API_BASE_URL = "https://api.raindrop.io/rest/v1/"
 ACCESS_TOKEN_ENV = "RAINDROP_ACCESS_TOKEN"
-MAX_TAG_ADDITIONS = 100
+MAX_BULK_BOOKMARKS = 100
 
 
 # The MCP SDK passes the text of a ToolError to the client; of any other exception the
@@ -292,6 +292,31 @@ class RaindropClient:
             json={"ids": bookmark_ids, "tags": tags},
         )
 
+    async def move_bookmarks(
+        self,
+        collection_id: int,
+        bookmark_ids: list[int],
+        to_collection_id: int,
+    ) -> dict[str, Any]:
+        """Move some bookmarks of one collection to another with one bulk update."""
+        _validate_bulk_collection_id(collection_id, "collection_id")
+        _validate_bulk_collection_id(to_collection_id, "to_collection_id")
+        if to_collection_id == collection_id:
+            raise InvalidArgumentError("to_collection_id must differ from collection_id.")
+        # A missing ids list would move every bookmark in the collection.
+        if not 1 <= len(bookmark_ids) <= MAX_BULK_BOOKMARKS:
+            raise InvalidArgumentError(
+                f"bookmark_ids must hold between 1 and {MAX_BULK_BOOKMARKS} items."
+            )
+        for bookmark_id in bookmark_ids:
+            self._validate_bookmark_id(bookmark_id)
+        await self._require_private_owned_chain(to_collection_id)
+        return await self._request(
+            "PUT",
+            f"raindrops/{collection_id}",
+            json={"ids": bookmark_ids, "collection": {"$id": to_collection_id}},
+        )
+
     async def create_collection(
         self,
         title: str,
@@ -448,24 +473,26 @@ class RaindropClient:
         return payload
 
 
+def _validate_bulk_collection_id(collection_id: int, name: str) -> None:
+    # The bulk update does not support 0 (all bookmarks); Trash (-99) is left out.
+    if collection_id <= 0 and collection_id != -1:
+        raise InvalidArgumentError(f"{name} must be a positive integer or -1 (Unsorted).")
+
+
 def group_tag_additions(
     updates: list[tuple[int, int, list[str]]],
 ) -> list[tuple[int, list[str], list[int]]]:
     """Check (bookmark_id, collection_id, tags) additions and group them by collection
     and tag set, in the order first seen: each group is one bulk update."""
-    if not 1 <= len(updates) <= MAX_TAG_ADDITIONS:
+    if not 1 <= len(updates) <= MAX_BULK_BOOKMARKS:
         raise InvalidArgumentError(
-            f"updates must hold between 1 and {MAX_TAG_ADDITIONS} items."
+            f"updates must hold between 1 and {MAX_BULK_BOOKMARKS} items."
         )
     groups: dict[tuple[int, tuple[str, ...]], list[int]] = {}
     for bookmark_id, collection_id, tags in updates:
         if bookmark_id <= 0:
             raise InvalidArgumentError("bookmark_id must be a positive integer.")
-        # The bulk update does not support 0 (all bookmarks); Trash (-99) is left out.
-        if collection_id <= 0 and collection_id != -1:
-            raise InvalidArgumentError(
-                "collection_id must be a positive integer or -1 (Unsorted)."
-            )
+        _validate_bulk_collection_id(collection_id, "collection_id")
         if not tags or any(not tag.strip() for tag in tags):
             raise InvalidArgumentError("Each update needs one or more non-empty tags.")
         bookmark_ids = groups.setdefault((collection_id, tuple(sorted(set(tags)))), [])

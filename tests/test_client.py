@@ -7,7 +7,7 @@ import pytest
 
 from raindrop_mcp.client import (
     ACCESS_TOKEN_ENV,
-    MAX_TAG_ADDITIONS,
+    MAX_BULK_BOOKMARKS,
     RaindropAPIError,
     RaindropClient,
     group_tag_additions,
@@ -326,7 +326,7 @@ def test_group_tag_additions_groups_by_collection_and_tag_set() -> None:
     [
         ([], "updates must hold between 1 and 100 items."),
         (
-            [(1, 10, ["a"])] * (MAX_TAG_ADDITIONS + 1),
+            [(1, 10, ["a"])] * (MAX_BULK_BOOKMARKS + 1),
             "updates must hold between 1 and 100 items.",
         ),
         ([(0, 10, ["a"])], "bookmark_id must be a positive integer."),
@@ -532,6 +532,94 @@ async def test_create_collection_rejects_invalid_arguments(
     async with make_client(httpx.MockTransport(handler)) as client:
         with pytest.raises(ValueError) as exc_info:
             await client.create_collection(title, **kwargs)
+
+    assert str(exc_info.value) == message
+
+
+@pytest.mark.asyncio
+async def test_move_bookmarks_checks_the_target_chain_before_one_bulk_update() -> None:
+    requests: list[str] = []
+    payloads: list[object] = []
+    chain: dict[int, dict[str, object]] = {
+        3: {"_id": 3, "public": False, "parent": {"$id": 1}, **OWNED},
+        1: {"_id": 1, "public": False, **OWNED},
+    }
+    transport = collection_chain_handler(chain, requests)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            payloads.append(json.loads(request.content))
+        return transport.handle_request(request)
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        await client.move_bookmarks(10, [1, 2], 3)
+        await client.move_bookmarks(10, [4], -1)
+
+    assert requests == [
+        "GET /rest/v1/collection/3",
+        "GET /rest/v1/collection/1",
+        "PUT /rest/v1/raindrops/10",
+        "PUT /rest/v1/raindrops/10",
+    ]
+    assert payloads == [
+        {"ids": [1, 2], "collection": {"$id": 3}},
+        {"ids": [4], "collection": {"$id": -1}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_move_bookmarks_refuses_a_target_under_a_shared_collection() -> None:
+    requests: list[str] = []
+    chain: dict[int, dict[str, object]] = {
+        3: {"_id": 3, "public": False, "parent": {"$id": 1}, **OWNED},
+        1: {"_id": 1, "public": False, "collaborators": {"$id": 5}, **OWNED},
+    }
+
+    async with make_client(collection_chain_handler(chain, requests)) as client:
+        with pytest.raises(ValueError) as exc_info:
+            await client.move_bookmarks(10, [1], 3)
+
+    assert str(exc_info.value).startswith(
+        "Refused: collection 1 is public, shared or not yours"
+    )
+    assert not any(request.startswith("PUT") for request in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("collection_id", "bookmark_ids", "to_collection_id", "message"),
+    [
+        (0, [1], 3, "collection_id must be a positive integer or -1 (Unsorted)."),
+        (
+            10,
+            [1],
+            -99,
+            "to_collection_id must be a positive integer or -1 (Unsorted).",
+        ),
+        (10, [], 3, "bookmark_ids must hold between 1 and 100 items."),
+        (
+            10,
+            list(range(1, MAX_BULK_BOOKMARKS + 2)),
+            3,
+            "bookmark_ids must hold between 1 and 100 items.",
+        ),
+        (10, [0], 3, "bookmark_id must be a positive integer."),
+        # The bookmarks would stay in the source, so a repeat would select them again.
+        (10, [1], 10, "to_collection_id must differ from collection_id."),
+    ],
+)
+async def test_move_bookmarks_rejects_invalid_arguments(
+    collection_id: int,
+    bookmark_ids: list[int],
+    to_collection_id: int,
+    message: str,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("No request should be sent.")
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError) as exc_info:
+            await client.move_bookmarks(collection_id, bookmark_ids, to_collection_id)
 
     assert str(exc_info.value) == message
 

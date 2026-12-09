@@ -103,6 +103,23 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   back-to-back calls.
 - The tool adds tags only and moves no bookmark, so it makes no collection check.
 
+## Moving bookmarks in bulk
+
+- `move_bookmarks` sends one `PUT /raindrops/{collection_id}` with
+  `{"ids": [...], "collection": {"$id": to_collection_id}}` for up to 100 bookmarks of
+  one collection. Bookmarks from several collections take one call per collection.
+- Both sides must be a positive collection ID or Unsorted (`-1`): the bulk update does
+  not support `0`, and a move to Trash would delete in bulk. The two must differ: a
+  move within one collection would leave the bookmarks in the source, where a
+  repeat would select them again.
+- Before the request it checks the target and every collection above it, as
+  `update_collection` does for a move, so no bookmark ends up in a public or shared
+  collection or in someone else's.
+- `confirmed` is true when the response's `modified` count equals the number of
+  bookmarks sent. Otherwise the agent checks them with `get_bookmark`. Sending a
+  move again is harmless: a bookmark already moved is no longer in the source
+  collection.
+
 ## Transport
 
 Running `uv run --env-file .env raindrop-mcp` directly starts the stdio server

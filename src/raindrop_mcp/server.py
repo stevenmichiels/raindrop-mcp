@@ -152,6 +152,16 @@ class CollectionUpdateResult(TypedDict):
     updated_fields: list[str]
 
 
+class BookmarkMoveResult(TypedDict):
+    """The bookmarks sent to another collection and what Raindrop.io reports."""
+
+    collection_id: int
+    to_collection_id: int
+    bookmark_ids: list[int]
+    modified: int | None
+    confirmed: bool
+
+
 class CollectionCreateResult(TypedDict):
     """Compact confirmation for a created collection."""
 
@@ -600,6 +610,37 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
             "unconfirmed": unconfirmed,
             "not_applied": [],
             "error": None,
+        }
+
+    @server.tool(annotations=UPDATE_TOOL_ANNOTATIONS)
+    async def move_bookmarks(
+        collection_id: int,
+        bookmark_ids: list[int],
+        to_collection_id: int,
+    ) -> BookmarkMoveResult:
+        """Move up to 100 bookmarks of one collection to another in one request.
+
+        collection_id is the collection they are in now (from search_bookmarks);
+        -1 is Unsorted, for either side, and Trash is not offered; the two must
+        differ. A to_collection_id that is public, shared or not yours, or lies
+        under such a collection, is refused. confirmed is false when Raindrop.io
+        reports fewer modified bookmarks than sent, or no count: check those with
+        get_bookmark. A repeated move leaves bookmarks already moved where they are.
+        """
+        unique_ids = list(dict.fromkeys(bookmark_ids))
+        async with factory() as client:
+            payload = await client.move_bookmarks(
+                collection_id, unique_ids, to_collection_id
+            )
+        modified = payload.get("modified")
+        if type(modified) is not int:
+            modified = None
+        return {
+            "collection_id": collection_id,
+            "to_collection_id": to_collection_id,
+            "bookmark_ids": unique_ids,
+            "modified": modified,
+            "confirmed": modified == len(unique_ids),
         }
 
     @server.tool(annotations=CREATE_TOOL_ANNOTATIONS)

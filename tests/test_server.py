@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import sys
 
 import httpx
 import pytest
 from mcp import Client, StdioServerParameters
+from mcp_types import CallToolResult
 
 from raindrop_mcp.client import RaindropClient
 from raindrop_mcp.server import create_server
@@ -25,10 +27,14 @@ async def test_server_exposes_required_tools() -> None:
     assert set(tools_by_name) == {
         "list_collections",
         "list_tags",
+        "search_collection_icons",
         "search_bookmarks",
         "get_bookmark",
         "create_bookmark",
         "update_bookmark",
+        "add_tags_to_bookmarks",
+        "move_bookmarks",
+        "create_collection",
         "update_collection",
     }
     assert {
@@ -37,6 +43,7 @@ async def test_server_exposes_required_tools() -> None:
     } == {
         "list_collections": {"readOnlyHint": True, "openWorldHint": True},
         "list_tags": {"readOnlyHint": True, "openWorldHint": True},
+        "search_collection_icons": {"readOnlyHint": True, "openWorldHint": True},
         "search_bookmarks": {"readOnlyHint": True, "openWorldHint": True},
         "get_bookmark": {"readOnlyHint": True, "openWorldHint": True},
         "create_bookmark": {
@@ -51,6 +58,24 @@ async def test_server_exposes_required_tools() -> None:
             "idempotentHint": False,
             "openWorldHint": True,
         },
+        "add_tags_to_bookmarks": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "move_bookmarks": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "create_collection": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
         "update_collection": {
             "readOnlyHint": False,
             "destructiveHint": True,
@@ -61,6 +86,8 @@ async def test_server_exposes_required_tools() -> None:
     assert set(tools_by_name["search_bookmarks"].output_schema["properties"]) == {
         "items",
         "count",
+        "total",
+        "has_more",
         "page",
         "per_page",
     }
@@ -182,6 +209,8 @@ async def test_server_compacts_search_results_and_supports_listing(
             }
         ],
         "count": 1,
+        "total": None,
+        "has_more": False,
         "page": 0,
         "per_page": 20,
     }
@@ -192,6 +221,95 @@ async def test_server_compacts_search_results_and_supports_listing(
         "sort": "-created",
         "nested": "true",
     }
+
+
+def search_item(bookmark_id: int, excerpt: str) -> dict[str, object]:
+    return {
+        "_id": bookmark_id,
+        "title": "Naamloos",
+        "link": f"https://example.com/{bookmark_id}",
+        "tags": [],
+        "collection": {"$id": 123},
+        "excerpt": excerpt,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("api_count", "page", "per_page", "expected_total", "expected_has_more"),
+    [
+        (45, 1, 2, 45, True),
+        (4, 1, 2, 4, False),
+        # Without a total, a full page is taken to mean that more may follow.
+        (None, 0, 2, None, True),
+        (None, 0, 3, None, False),
+        ("45", 0, 2, None, True),
+        (-1, 0, 3, None, False),
+    ],
+)
+async def test_server_reports_search_totals_and_whether_more_follow(
+    api_count: object,
+    page: int,
+    per_page: int,
+    expected_total: int | None,
+    expected_has_more: bool,
+) -> None:
+    count_field = {} if api_count is None else {"count": api_count}
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "result": True,
+                "items": [search_item(1, "a"), search_item(2, "b")],
+                **count_field,
+            },
+        )
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "search_bookmarks", {"page": page, "per_page": per_page}
+        )
+
+    assert result.structured_content is not None
+    assert result.structured_content["total"] == expected_total
+    assert result.structured_content["has_more"] is expected_has_more
+
+
+@pytest.mark.asyncio
+async def test_server_adds_excerpts_to_search_results_only_when_asked() -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "result": True,
+                "items": [
+                    search_item(1, "Hydroponie voor kamerplanten"),
+                    search_item(2, ""),
+                    search_item(3, "x" * 400),
+                ],
+            },
+        )
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        with_excerpt = await client.call_tool(
+            "search_bookmarks", {"include_excerpt": True}
+        )
+        without_excerpt = await client.call_tool("search_bookmarks", {})
+
+    assert with_excerpt.structured_content is not None
+    assert [item.get("excerpt") for item in with_excerpt.structured_content["items"]] == [
+        "Hydroponie voor kamerplanten",
+        None,
+        "x" * 300,
+    ]
+    assert without_excerpt.structured_content is not None
+    assert all(
+        "excerpt" not in item for item in without_excerpt.structured_content["items"]
+    )
 
 
 @pytest.mark.asyncio
@@ -446,6 +564,258 @@ async def test_server_returns_compact_collection_update_result() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "modified", "confirmed"),
+    [
+        ({"result": True, "modified": 2}, 2, True),
+        ({"result": True, "modified": 1}, 1, False),
+        ({"result": True}, None, False),
+    ],
+)
+async def test_server_reports_whether_a_move_is_confirmed(
+    answer: dict[str, object],
+    modified: int | None,
+    confirmed: bool,
+) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=answer))
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "move_bookmarks",
+            {"collection_id": 10, "bookmark_ids": [5, 6, 5], "to_collection_id": -1},
+        )
+
+    assert result.structured_content == {
+        "collection_id": 10,
+        "to_collection_id": -1,
+        "bookmark_ids": [5, 6],
+        "modified": modified,
+        "confirmed": confirmed,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        (
+            {"_id": 9, "title": "Recepten", "count": 0, "public": False},
+            {"id": 9, "title": "Recepten", "parent_id": None},
+        ),
+        ({"title": "Recepten"}, None),
+        ({"_id": "9"}, None),
+    ],
+)
+async def test_server_returns_a_compact_create_collection_result(
+    item: dict[str, object],
+    expected: dict[str, object] | None,
+) -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"result": True, "item": item})
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool("create_collection", {"title": "Recepten"})
+
+    if expected is None:
+        assert result.is_error
+    else:
+        assert result.structured_content == expected
+
+
+@pytest.mark.asyncio
+async def test_server_returns_at_most_twenty_icon_png_urls() -> None:
+    icons8 = [{"png": f"https://icons.example/{n}.png"} for n in range(15)]
+    iconfinder = [
+        {"svg": "https://icons.example/svg-only.svg"},
+        *(
+            {"png": f"https://finder.example/{n}.png", "svg": "https://x.svg"}
+            for n in range(10)
+        ),
+    ]
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "result": True,
+                "items": [
+                    {"title": "Icons8", "icons": icons8},
+                    {"title": "Iconfinder", "icons": iconfinder},
+                ],
+            },
+        )
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool("search_collection_icons", {"query": "plant"})
+
+    assert result.structured_content is not None
+    assert result.structured_content["count"] == 20
+    items = result.structured_content["items"]
+    assert items[0] == {"source": "Icons8", "url": "https://icons.example/0.png"}
+    assert items[15] == {"source": "Iconfinder", "url": "https://finder.example/0.png"}
+    assert len(items) == 20
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "items",
+    [None, [{"title": "Icons8"}], [{"title": 8, "icons": []}], ["Icons8"]],
+)
+async def test_server_rejects_invalid_icon_responses(items: object) -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"result": True, "items": items})
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool("search_collection_icons", {"query": "plant"})
+
+    assert result.is_error
+
+
+TAG_UPDATES: list[dict[str, object]] = [
+    {"bookmark_id": 1, "collection_id": 10, "tags": ["b", "a"]},
+    {"bookmark_id": 2, "collection_id": 20, "tags": ["a"]},
+    {"bookmark_id": 3, "collection_id": 10, "tags": ["a", "b"]},
+    {"bookmark_id": 4, "collection_id": -1, "tags": ["c"]},
+]
+G10: dict[str, object] = {"collection_id": 10, "tags": ["a", "b"], "bookmark_ids": [1, 3]}
+G20: dict[str, object] = {"collection_id": 20, "tags": ["a"], "bookmark_ids": [2]}
+GU: dict[str, object] = {"collection_id": -1, "tags": ["c"], "bookmark_ids": [4]}
+
+
+async def add_tags_answered_by(
+    answers: list[object],
+    requests: list[tuple[str, str, object]] | None = None,
+) -> CallToolResult:
+    """Call add_tags_to_bookmarks with TAG_UPDATES and answer request n with
+    answers[n]: a JSON body, an error status, or an httpx exception class."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(
+                (request.method, request.url.path, json.loads(request.content))
+            )
+        answer = answers.pop(0)
+        if isinstance(answer, type):
+            raise answer("private-detail", request=request)
+        if isinstance(answer, int):
+            return httpx.Response(answer, json={"errorMessage": "private-detail"})
+        return httpx.Response(200, json=answer)
+
+    transport = httpx.MockTransport(handler)
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+    async with Client(server) as client:
+        return await client.call_tool("add_tags_to_bookmarks", {"updates": TAG_UPDATES})
+
+
+@pytest.mark.asyncio
+async def test_server_adds_tags_with_one_bulk_update_per_group() -> None:
+    requests: list[tuple[str, str, object]] = []
+
+    result = await add_tags_answered_by(
+        [{"result": True, "modified": 2}, {"modified": 1}, {"modified": 1}], requests
+    )
+
+    assert requests == [
+        ("PUT", "/rest/v1/raindrops/10", {"ids": [1, 3], "tags": ["a", "b"]}),
+        ("PUT", "/rest/v1/raindrops/20", {"ids": [2], "tags": ["a"]}),
+        ("PUT", "/rest/v1/raindrops/-1", {"ids": [4], "tags": ["c"]}),
+    ]
+    assert result.structured_content == {
+        "applied": [
+            {**G10, "modified": 2},
+            {**G20, "modified": 1},
+            {**GU, "modified": 1},
+        ],
+        "unconfirmed": [],
+        "not_applied": [],
+        "error": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_server_leaves_a_group_unconfirmed_without_a_full_modified_count() -> None:
+    result = await add_tags_answered_by(
+        [{"result": True, "modified": 1}, {"result": True}, {"modified": 1}]
+    )
+
+    assert result.structured_content == {
+        "applied": [{**GU, "modified": 1}],
+        "unconfirmed": [{**G10, "modified": 1}, {**G20, "modified": None}],
+        "not_applied": [],
+        "error": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "unconfirmed", "not_applied", "error"),
+    [
+        # Refused: the failed group is certainly not applied.
+        (429, [], [G20, GU], "Raindrop.io API request failed with status 429."),
+        ({"result": False}, [], [G20, GU], "Raindrop.io API rejected the request."),
+        # It may have gone through before the error.
+        (
+            503,
+            [{**G20, "modified": None}],
+            [GU],
+            "Raindrop.io API request failed with status 503.",
+        ),
+        (
+            httpx.ReadTimeout,
+            [{**G20, "modified": None}],
+            [GU],
+            "Unable to reach the Raindrop.io API.",
+        ),
+    ],
+)
+async def test_server_stops_at_a_failed_tag_group(
+    failure: object,
+    unconfirmed: list[dict[str, object]],
+    not_applied: list[dict[str, object]],
+    error: str,
+) -> None:
+    result = await add_tags_answered_by([{"modified": 2}, failure])
+
+    assert result.structured_content == {
+        "applied": [{**G10, "modified": 2}],
+        "unconfirmed": unconfirmed,
+        "not_applied": not_applied,
+        "error": error,
+    }
+    assert "private-detail" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_server_reports_a_first_tag_group_that_may_have_gone_through() -> None:
+    result = await add_tags_answered_by([httpx.ReadTimeout])
+
+    assert not result.is_error
+    assert result.structured_content == {
+        "applied": [],
+        "unconfirmed": [{**G10, "modified": None}],
+        "not_applied": [G20, GU],
+        "error": "Unable to reach the Raindrop.io API.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_server_returns_an_error_when_the_first_tag_group_is_refused() -> None:
+    result = await add_tags_answered_by([401])
+
+    assert result.is_error
+    assert [block.text for block in result.content] == [
+        "Error executing tool add_tags_to_bookmarks: "
+        "Raindrop.io API request failed with status 401."
+    ]
+
+
+@pytest.mark.asyncio
 async def test_module_entry_point_serves_tools_over_stdio() -> None:
     parameters = StdioServerParameters(
         command=sys.executable,
@@ -459,9 +829,13 @@ async def test_module_entry_point_serves_tools_over_stdio() -> None:
     assert {tool.name for tool in tools.tools} == {
         "list_collections",
         "list_tags",
+        "search_collection_icons",
         "search_bookmarks",
         "get_bookmark",
         "create_bookmark",
         "update_bookmark",
+        "add_tags_to_bookmarks",
+        "move_bookmarks",
+        "create_collection",
         "update_collection",
     }

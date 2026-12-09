@@ -17,6 +17,16 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
 ## Search and responses
 
 - Search pages are zero-indexed, default to 20 items, and allow at most 50.
+- `count` is the number of items on the page. `total` is the `count` field of
+  `GET /raindrops/{id}`, which the developer docs do not describe but the live API
+  sends, or `null` when it is missing. `has_more` compares the page with `total`, or
+  without one says whether the page is full.
+- `include_excerpt` adds each bookmark's `excerpt`, cut to 300 characters, from the
+  same response; Raindrop.io allows 10,000.
+- The `search_bookmarks` description lists the query operators of
+  [Raindrop.io's filters page](https://help.raindrop.io/filters), such as `#tag`,
+  `-#tag`, `notag:true`, `type:` and `match:OR`, because agents do not know them.
+  Several operators must all match unless `match:OR` is added.
 - An omitted `important` field is returned as `false`; explicit non-boolean
   values fail response validation.
 - Heavy API metadata such as media, cache data, and highlights is omitted from
@@ -47,12 +57,70 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   (`-99`) are the account's own system collections and skip the check. Adding to
   a public or shared collection on purpose is done in the Raindrop.io app.
 - A collection's `cover` is a list holding one URL in the API, so the tool sends the
-  URL as `["<url>"]`. The documented API has no way to clear a cover or to search
-  Raindrop.io's icon library; the tool needs a URL to an image.
+  URL as `["<url>"]`. The documented API has no way to clear a cover; the tool needs
+  a URL to an image, which `search_collection_icons` can find.
+- `search_collection_icons` sends `GET /collections/covers/{text}`, with the text
+  percent-encoded in the path. Raindrop.io answers with icons grouped by source,
+  each with a PNG and sometimes an SVG URL; the tool returns the first 20 PNG URLs
+  with their source, and skips an icon without one.
 - `parent_id` maps to `{"parent": {"$id": ...}}`. The API documents no value that
   moves a collection back to the root, so the tool does not offer it.
 - `update_collection` returns `id`, `updated`, and `updated_fields` like
   `update_bookmark`.
+- `create_collection` sends `POST /collection` with `title`, an optional `cover` and
+  `parent`, and always `public: false`, because the docs state no default for
+  `public`. A `parent_id` goes through the same check as a move, and the tool
+  returns `id`, `title` and `parent_id` without reading the collection back.
+- The docs do not say where a new root collection shows in the app, whose sidebar
+  orders collections in the user's `groups`. In a live check it showed right away, in
+  the user's existing group.
+
+## Adding tags in bulk
+
+- `update_bookmark`'s `tags` replaces the bookmark's tag list; `add_tags_to_bookmarks`
+  adds tags and keeps the others.
+- It takes up to 100 updates of `bookmark_id`, `collection_id` and `tags`, groups them
+  by collection and tag set, and sends one `PUT /raindrops/{collection_id}` per group
+  with `{"ids": [...], "tags": [...]}`. Raindrop.io's bulk update appends `tags`.
+- The bulk update does not support collection `0`, so each update names the
+  bookmark's own collection. Unsorted (`-1`) is allowed, Trash (`-99`) is not.
+- Every request carries non-empty `ids` and `tags`: an empty `tags` list removes
+  every tag, and the documented API does not say what a request without `ids` changes.
+- Requests run one after the other and stop at the first failure. Each group ends up
+  in one of three lists:
+  - `applied`: the response's `modified` count equals the number of bookmarks sent.
+  - `unconfirmed`: `modified` is lower or missing, or the request failed with a
+    timeout, another network error or a 5xx, after which it may still have gone
+    through. The docs do not define `modified`. Against the live API it counted the
+    bookmarks sent that are in that collection, including those that already had the
+    tags, and 0 for bookmarks named with the wrong collection, which kept their tags.
+    The agent checks unconfirmed bookmarks with `get_bookmark` before sending them
+    again: a search in the given collection would miss a bookmark whose
+    `collection_id` was wrong.
+  - `not_applied`: refused with a 4xx or `result: false`, or not sent after a
+    failure. These can be sent again.
+- When the first request is refused, nothing changed and the tool returns the error.
+  The documented limit is 120 requests a minute, so a 429 can follow on large
+  back-to-back calls.
+- The tool adds tags only and moves no bookmark, so it makes no collection check.
+
+## Moving bookmarks in bulk
+
+- `move_bookmarks` sends one `PUT /raindrops/{collection_id}` with
+  `{"ids": [...], "collection": {"$id": to_collection_id}}` for up to 100 bookmarks of
+  one collection. Bookmarks from several collections take one call per collection.
+- Both sides must be a positive collection ID or Unsorted (`-1`): the bulk update does
+  not support `0`, and a move to Trash would delete in bulk. The two must differ: a
+  move within one collection would leave the bookmarks in the source, where a
+  repeat would select them again.
+- Before the request it checks the target and every collection above it, as
+  `update_collection` does for a move, so no bookmark ends up in a public or shared
+  collection or in someone else's.
+- `confirmed` is true when the response's `modified` count equals the number of
+  bookmarks sent. Against the live API, a move that named the wrong source collection
+  reported 0 and moved nothing. Otherwise the agent checks them with `get_bookmark`.
+  Sending a move again is harmless: a bookmark already moved is no longer in the
+  source collection.
 
 ## Transport
 

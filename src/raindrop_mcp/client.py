@@ -5,18 +5,29 @@ from __future__ import annotations
 import os
 from types import TracebackType
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
 API_BASE_URL = "https://api.raindrop.io/rest/v1/"
 ACCESS_TOKEN_ENV = "RAINDROP_ACCESS_TOKEN"
+MAX_BULK_BOOKMARKS = 100
 
 
 # The MCP SDK passes the text of a ToolError to the client; of any other exception the
 # client sees only "Error executing tool <name>".
 class RaindropAPIError(ToolError):
-    """An error safe to return without leaking credentials or response data."""
+    """An error safe to return without leaking credentials or response data.
+
+    rejected is True when Raindrop.io refused the request, with a 4xx status or result
+    false, so it changed nothing; after a timeout or a 5xx a write may have gone
+    through.
+    """
+
+    def __init__(self, message: str, *, rejected: bool = False) -> None:
+        super().__init__(message)
+        self.rejected = rejected
 
 
 class InvalidArgumentError(ToolError, ValueError):
@@ -91,7 +102,8 @@ class RaindropClient:
 
         if response.is_error:
             raise RaindropAPIError(
-                f"Raindrop.io API request failed with status {response.status_code}."
+                f"Raindrop.io API request failed with status {response.status_code}.",
+                rejected=response.is_client_error,
             ) from None
 
         try:
@@ -106,7 +118,9 @@ class RaindropClient:
                 "Raindrop.io API returned an unexpected response."
             )
         if payload.get("result") is False:
-            raise RaindropAPIError("Raindrop.io API rejected the request.")
+            raise RaindropAPIError(
+                "Raindrop.io API rejected the request.", rejected=True
+            )
 
         return payload
 
@@ -168,6 +182,16 @@ class RaindropClient:
             f"raindrops/{collection_id}",
             params=params,
         )
+
+    async def search_collection_icons(self, query: str) -> dict[str, Any]:
+        """Search Raindrop.io's icon library for collection covers."""
+        text = query.strip()
+        # HTTPX resolves . and .. as path segments, which would call another endpoint.
+        if text in ("", ".", ".."):
+            raise InvalidArgumentError(
+                'Icon search text must not be empty, "." or "..".'
+            )
+        return await self._request("GET", f"collections/covers/{quote(text, safe='')}")
 
     async def get_bookmark(self, bookmark_id: int) -> dict[str, Any]:
         """Return one bookmark by its Raindrop.io ID."""
@@ -250,6 +274,66 @@ class RaindropClient:
             json=payload,
         )
 
+    async def add_tags(
+        self,
+        collection_id: int,
+        bookmark_ids: list[int],
+        tags: list[str],
+    ) -> dict[str, Any]:
+        """Append tags to some bookmarks of one collection, keeping their other tags,
+        with one bulk update."""
+        # An empty tags list would remove every tag, and a missing ids list would
+        # change every bookmark in the collection.
+        if not bookmark_ids or not tags:
+            raise InvalidArgumentError("bookmark_ids and tags must not be empty.")
+        return await self._request(
+            "PUT",
+            f"raindrops/{collection_id}",
+            json={"ids": bookmark_ids, "tags": tags},
+        )
+
+    async def move_bookmarks(
+        self,
+        collection_id: int,
+        bookmark_ids: list[int],
+        to_collection_id: int,
+    ) -> dict[str, Any]:
+        """Move some bookmarks of one collection to another with one bulk update."""
+        _validate_bulk_collection_id(collection_id, "collection_id")
+        _validate_bulk_collection_id(to_collection_id, "to_collection_id")
+        if to_collection_id == collection_id:
+            raise InvalidArgumentError("to_collection_id must differ from collection_id.")
+        # A missing ids list would move every bookmark in the collection.
+        if not 1 <= len(bookmark_ids) <= MAX_BULK_BOOKMARKS:
+            raise InvalidArgumentError(
+                f"bookmark_ids must hold between 1 and {MAX_BULK_BOOKMARKS} items."
+            )
+        for bookmark_id in bookmark_ids:
+            self._validate_bookmark_id(bookmark_id)
+        await self._require_private_owned_chain(to_collection_id)
+        return await self._request(
+            "PUT",
+            f"raindrops/{collection_id}",
+            json={"ids": bookmark_ids, "collection": {"$id": to_collection_id}},
+        )
+
+    async def create_collection(
+        self,
+        title: str,
+        *,
+        parent_id: int | None = None,
+        cover: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a private collection at the root or under a parent."""
+        payload = self._collection_payload(
+            title=title, cover=cover, parent_id=parent_id
+        )
+        # The docs state no default for public, so the request sets it.
+        payload["public"] = False
+        if parent_id is not None:
+            await self._require_private_owned_chain(parent_id)
+        return await self._request("POST", "collection", json=payload)
+
     async def update_collection(
         self,
         collection_id: int,
@@ -261,21 +345,9 @@ class RaindropClient:
         """Update selected fields on one collection."""
         if collection_id <= 0:
             raise InvalidArgumentError("collection_id must be a positive integer.")
-        if parent_id is not None and parent_id <= 0:
-            raise InvalidArgumentError("parent_id must be a positive integer.")
-        if title is not None and not title.strip():
-            raise InvalidArgumentError("Collection title must not be empty.")
-        if cover is not None and not cover.strip():
-            raise InvalidArgumentError("Collection cover must not be empty.")
-
-        payload: dict[str, Any] = {}
-        if title is not None:
-            payload["title"] = title
-        if cover is not None:
-            # Raindrop.io keeps a collection's cover as a list with one URL.
-            payload["cover"] = [cover]
-        if parent_id is not None:
-            payload["parent"] = {"$id": parent_id}
+        payload = self._collection_payload(
+            title=title, cover=cover, parent_id=parent_id
+        )
         if not payload:
             raise InvalidArgumentError(
                 "At least one collection field must be provided."
@@ -345,6 +417,30 @@ class RaindropClient:
         return list(items)
 
     @staticmethod
+    def _collection_payload(
+        *,
+        title: str | None,
+        cover: str | None,
+        parent_id: int | None,
+    ) -> dict[str, Any]:
+        if parent_id is not None and parent_id <= 0:
+            raise InvalidArgumentError("parent_id must be a positive integer.")
+        if title is not None and not title.strip():
+            raise InvalidArgumentError("Collection title must not be empty.")
+        if cover is not None and not cover.strip():
+            raise InvalidArgumentError("Collection cover must not be empty.")
+
+        payload: dict[str, Any] = {}
+        if title is not None:
+            payload["title"] = title
+        if cover is not None:
+            # Raindrop.io keeps a collection's cover as a list with one URL.
+            payload["cover"] = [cover]
+        if parent_id is not None:
+            payload["parent"] = {"$id": parent_id}
+        return payload
+
+    @staticmethod
     def _validate_bookmark_id(bookmark_id: int) -> None:
         if bookmark_id <= 0:
             raise InvalidArgumentError("bookmark_id must be a positive integer.")
@@ -375,3 +471,34 @@ class RaindropClient:
         if collection_id is not None:
             payload["collection"] = {"$id": collection_id}
         return payload
+
+
+def _validate_bulk_collection_id(collection_id: int, name: str) -> None:
+    # The bulk update does not support 0 (all bookmarks); Trash (-99) is left out.
+    if collection_id <= 0 and collection_id != -1:
+        raise InvalidArgumentError(f"{name} must be a positive integer or -1 (Unsorted).")
+
+
+def group_tag_additions(
+    updates: list[tuple[int, int, list[str]]],
+) -> list[tuple[int, list[str], list[int]]]:
+    """Check (bookmark_id, collection_id, tags) additions and group them by collection
+    and tag set, in the order first seen: each group is one bulk update."""
+    if not 1 <= len(updates) <= MAX_BULK_BOOKMARKS:
+        raise InvalidArgumentError(
+            f"updates must hold between 1 and {MAX_BULK_BOOKMARKS} items."
+        )
+    groups: dict[tuple[int, tuple[str, ...]], list[int]] = {}
+    for bookmark_id, collection_id, tags in updates:
+        if bookmark_id <= 0:
+            raise InvalidArgumentError("bookmark_id must be a positive integer.")
+        _validate_bulk_collection_id(collection_id, "collection_id")
+        if not tags or any(not tag.strip() for tag in tags):
+            raise InvalidArgumentError("Each update needs one or more non-empty tags.")
+        bookmark_ids = groups.setdefault((collection_id, tuple(sorted(set(tags)))), [])
+        if bookmark_id not in bookmark_ids:
+            bookmark_ids.append(bookmark_id)
+    return [
+        (collection_id, list(tags), bookmark_ids)
+        for (collection_id, tags), bookmark_ids in groups.items()
+    ]

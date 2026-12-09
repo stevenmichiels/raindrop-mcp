@@ -70,6 +70,8 @@ async def test_server_exposes_required_tools() -> None:
     assert set(tools_by_name["search_bookmarks"].output_schema["properties"]) == {
         "items",
         "count",
+        "total",
+        "has_more",
         "page",
         "per_page",
     }
@@ -191,6 +193,8 @@ async def test_server_compacts_search_results_and_supports_listing(
             }
         ],
         "count": 1,
+        "total": None,
+        "has_more": False,
         "page": 0,
         "per_page": 20,
     }
@@ -201,6 +205,95 @@ async def test_server_compacts_search_results_and_supports_listing(
         "sort": "-created",
         "nested": "true",
     }
+
+
+def search_item(bookmark_id: int, excerpt: str) -> dict[str, object]:
+    return {
+        "_id": bookmark_id,
+        "title": "Naamloos",
+        "link": f"https://example.com/{bookmark_id}",
+        "tags": [],
+        "collection": {"$id": 123},
+        "excerpt": excerpt,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("api_count", "page", "per_page", "expected_total", "expected_has_more"),
+    [
+        (45, 1, 2, 45, True),
+        (4, 1, 2, 4, False),
+        # Without a total, a full page is taken to mean that more may follow.
+        (None, 0, 2, None, True),
+        (None, 0, 3, None, False),
+        ("45", 0, 2, None, True),
+        (-1, 0, 3, None, False),
+    ],
+)
+async def test_server_reports_search_totals_and_whether_more_follow(
+    api_count: object,
+    page: int,
+    per_page: int,
+    expected_total: int | None,
+    expected_has_more: bool,
+) -> None:
+    count_field = {} if api_count is None else {"count": api_count}
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "result": True,
+                "items": [search_item(1, "a"), search_item(2, "b")],
+                **count_field,
+            },
+        )
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "search_bookmarks", {"page": page, "per_page": per_page}
+        )
+
+    assert result.structured_content is not None
+    assert result.structured_content["total"] == expected_total
+    assert result.structured_content["has_more"] is expected_has_more
+
+
+@pytest.mark.asyncio
+async def test_server_adds_excerpts_to_search_results_only_when_asked() -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "result": True,
+                "items": [
+                    search_item(1, "Hydroponie voor kamerplanten"),
+                    search_item(2, ""),
+                    search_item(3, "x" * 400),
+                ],
+            },
+        )
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        with_excerpt = await client.call_tool(
+            "search_bookmarks", {"include_excerpt": True}
+        )
+        without_excerpt = await client.call_tool("search_bookmarks", {})
+
+    assert with_excerpt.structured_content is not None
+    assert [item.get("excerpt") for item in with_excerpt.structured_content["items"]] == [
+        "Hydroponie voor kamerplanten",
+        None,
+        "x" * 300,
+    ]
+    assert without_excerpt.structured_content is not None
+    assert all(
+        "excerpt" not in item for item in without_excerpt.structured_content["items"]
+    )
 
 
 @pytest.mark.asyncio

@@ -23,6 +23,9 @@ BookmarkSort = Literal[
     "-domain",
 ]
 
+# Raindrop.io allows 10,000 characters; a page of 50 results stays small.
+SEARCH_EXCERPT_LENGTH = 300
+
 READ_TOOL_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
     open_world_hint=True,
@@ -82,6 +85,12 @@ class BookmarkSummary(TypedDict):
     important: bool
 
 
+class BookmarkSearchItem(BookmarkSummary, total=False):
+    """A search result, with the description when asked for."""
+
+    excerpt: str
+
+
 class BookmarkDetail(BookmarkSummary, total=False):
     """Useful single-bookmark fields, omitting heavy API metadata."""
 
@@ -103,8 +112,10 @@ class BookmarkItemResult(TypedDict):
 class BookmarkSearchResult(TypedDict):
     """Normalized, paginated bookmark summaries."""
 
-    items: list[BookmarkSummary]
+    items: list[BookmarkSearchItem]
     count: int
+    total: int | None
+    has_more: bool
     page: int
     per_page: int
 
@@ -332,11 +343,22 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
         per_page: int = 20,
         sort: BookmarkSort | None = None,
         nested: bool = True,
+        include_excerpt: bool = False,
     ) -> BookmarkSearchResult:
         """List bookmarks or search with native Raindrop.io syntax.
 
         collection_id 0 searches all bookmarks; page numbering starts at zero.
         Results default to relevance for searches and newest first for listings.
+        count is the number of items on this page; total is the number of matches
+        Raindrop.io reports, or null, and has_more says whether a next page has more.
+        include_excerpt adds the first 300 characters of each bookmark's description;
+        get_bookmark returns all of it.
+
+        Query operators, all required unless match:OR is added: word, "exact
+        phrase", -word, #tag, #"multi word tag", -#tag (without that tag),
+        notag:true, type:article (or image, video, audio, document), title:word,
+        excerpt:word, note:word, link:word, created:2024-01, lastUpdate:2024-07-15
+        (< or > for before or after), file:true, ❤ (favorites).
         """
         async with factory() as client:
             payload = await client.search_bookmarks(
@@ -347,13 +369,27 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
                 sort=sort,
                 nested=nested,
             )
-        items = [
-            _bookmark_summary(item)
-            for item in _response_items(payload, resource="bookmarks")
-        ]
+        items: list[BookmarkSearchItem] = []
+        for item in _response_items(payload, resource="bookmarks"):
+            summary: BookmarkSearchItem = {**_bookmark_summary(item)}
+            excerpt = item.get("excerpt")
+            if include_excerpt and isinstance(excerpt, str) and excerpt:
+                summary["excerpt"] = excerpt[:SEARCH_EXCERPT_LENGTH]
+            items.append(summary)
+        # The docs describe no total in this response; a "count" is read as one when
+        # present, and has_more falls back to a full page without it.
+        total = payload.get("count")
+        if type(total) is not int or total < 0:
+            total = None
         return {
             "items": items,
             "count": len(items),
+            "total": total,
+            "has_more": (
+                (page + 1) * per_page < total
+                if total is not None
+                else len(items) == per_page
+            ),
             "page": page,
             "per_page": per_page,
         }

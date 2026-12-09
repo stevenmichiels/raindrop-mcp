@@ -96,7 +96,8 @@ create and update still require write approval.
 
 - Omit `query` to list bookmarks, or provide Raindrop.io's native search syntax.
 - Searches default to relevance; listings default to newest first.
-- Search results are compact summaries; use `get_bookmark` for full detail.
+- Search results are compact summaries with a total and `has_more`;
+  `include_excerpt` adds a short description, and `get_bookmark` gives full detail.
 - Write tools do not perform implicit follow-up reads and return compact
   acknowledgements instead of full API responses.
 - MCP tool annotations describe read and mutation behavior, but are hints rather

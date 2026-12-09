@@ -17,6 +17,16 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
 ## Search and responses
 
 - Search pages are zero-indexed, default to 20 items, and allow at most 50.
+- `count` is the number of items on the page. `total` is the `count` field of
+  `GET /raindrops/{id}`, which the developer docs do not describe, or `null` when it is
+  missing. `has_more` compares the page with `total`, or without one says whether the
+  page is full.
+- `include_excerpt` adds each bookmark's `excerpt`, cut to 300 characters, from the
+  same response; Raindrop.io allows 10,000.
+- The `search_bookmarks` description lists the query operators of
+  [Raindrop.io's filters page](https://help.raindrop.io/filters), such as `#tag`,
+  `-#tag`, `notag:true`, `type:` and `match:OR`, because agents do not know them.
+  Several operators must all match unless `match:OR` is added.
 - An omitted `important` field is returned as `false`; explicit non-boolean
   values fail response validation.
 - Heavy API metadata such as media, cache data, and highlights is omitted from

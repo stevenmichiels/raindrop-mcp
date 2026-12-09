@@ -13,6 +13,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 API_BASE_URL = "https://api.raindrop.io/rest/v1/"
 ACCESS_TOKEN_ENV = "RAINDROP_ACCESS_TOKEN"
 MAX_BULK_BOOKMARKS = 100
+# A removal takes a read and a write per bookmark: 50 stay within Raindrop.io's 120
+# requests a minute, and match a full page of search results.
+MAX_TAG_REMOVALS = 50
 
 
 # The MCP SDK passes the text of a ToolError to the client; of any other exception the
@@ -502,3 +505,24 @@ def group_tag_additions(
         (collection_id, list(tags), bookmark_ids)
         for (collection_id, tags), bookmark_ids in groups.items()
     ]
+
+
+def merge_tag_removals(
+    removals: list[tuple[int, list[str]]],
+) -> list[tuple[int, list[str]]]:
+    """Check (bookmark_id, tags) removals and merge those of one bookmark, in the order
+    first seen: each bookmark is read and updated once."""
+    if not 1 <= len(removals) <= MAX_TAG_REMOVALS:
+        raise InvalidArgumentError(
+            f"updates must hold between 1 and {MAX_TAG_REMOVALS} items."
+        )
+    merged: dict[int, list[str]] = {}
+    for bookmark_id, tags in removals:
+        if bookmark_id <= 0:
+            raise InvalidArgumentError("bookmark_id must be a positive integer.")
+        if not tags or any(not tag.strip() for tag in tags):
+            raise InvalidArgumentError("Each update needs one or more non-empty tags.")
+        merged[bookmark_id] = list(
+            dict.fromkeys([*merged.get(bookmark_id, []), *tags])
+        )
+    return list(merged.items())

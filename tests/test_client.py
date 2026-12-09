@@ -9,8 +9,10 @@ from raindrop_mcp.client import (
     ACCESS_TOKEN_ENV,
     MAX_BULK_BOOKMARKS,
     RaindropAPIError,
+    MAX_TAG_REMOVALS,
     RaindropClient,
     group_tag_additions,
+    merge_tag_removals,
 )
 
 TEST_TOKEN = "test-token-that-must-stay-private"
@@ -345,6 +347,37 @@ def test_group_tag_additions_rejects_invalid_updates(
 ) -> None:
     with pytest.raises(ValueError) as exc_info:
         group_tag_additions(updates)
+
+    assert str(exc_info.value) == message
+
+
+
+def test_merge_tag_removals_merges_the_tags_of_one_bookmark() -> None:
+    assert merge_tag_removals([(1, ["a"]), (2, ["b", "b"]), (1, ["c", "a"])]) == [
+        (1, ["a", "c"]),
+        (2, ["b"]),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("removals", "message"),
+    [
+        ([], "updates must hold between 1 and 50 items."),
+        (
+            [(1, ["a"])] * (MAX_TAG_REMOVALS + 1),
+            "updates must hold between 1 and 50 items.",
+        ),
+        ([(0, ["a"])], "bookmark_id must be a positive integer."),
+        ([(1, [])], "Each update needs one or more non-empty tags."),
+        ([(1, ["a", " "])], "Each update needs one or more non-empty tags."),
+    ],
+)
+def test_merge_tag_removals_rejects_invalid_updates(
+    removals: list[tuple[int, list[str]]],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError) as exc_info:
+        merge_tag_removals(removals)
 
     assert str(exc_info.value) == message
 

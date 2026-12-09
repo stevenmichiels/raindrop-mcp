@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 
@@ -33,6 +34,7 @@ async def test_server_exposes_required_tools() -> None:
         "create_bookmark",
         "update_bookmark",
         "add_tags_to_bookmarks",
+        "remove_tags_from_bookmarks",
         "move_bookmarks",
         "create_collection",
         "update_collection",
@@ -61,6 +63,12 @@ async def test_server_exposes_required_tools() -> None:
         "add_tags_to_bookmarks": {
             "readOnlyHint": False,
             "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "remove_tags_from_bookmarks": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
             "idempotentHint": False,
             "openWorldHint": True,
         },
@@ -815,6 +823,255 @@ async def test_server_returns_an_error_when_the_first_tag_group_is_refused() -> 
     ]
 
 
+
+TAG_REMOVALS: list[dict[str, object]] = [
+    {"bookmark_id": 1, "tags": ["a"]},
+    {"bookmark_id": 2, "tags": ["a"]},
+    {"bookmark_id": 3, "tags": ["a"]},
+]
+def bookmark_with_tags(bookmark_id: int, tags: list[str]) -> dict[str, object]:
+    return {
+        "result": True,
+        "item": {
+            "_id": bookmark_id,
+            "title": f"Bookmark {bookmark_id}",
+            "link": f"https://example.com/{bookmark_id}",
+            "tags": tags,
+            "collection": {"$id": 10},
+        },
+    }
+
+
+async def remove_tags_answered_by(
+    answers: list[object],
+    updates: list[dict[str, object]] = TAG_REMOVALS,
+    requests: list[tuple[str, str, object]] | None = None,
+) -> CallToolResult:
+    """Call remove_tags_from_bookmarks and answer request n with answers[n]: a JSON
+    body, an error status, or an httpx exception class."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(
+                (
+                    request.method,
+                    request.url.path,
+                    json.loads(request.content) if request.content else None,
+                )
+            )
+        answer = answers.pop(0)
+        if isinstance(answer, type):
+            raise answer("private-detail", request=request)
+        if isinstance(answer, int):
+            return httpx.Response(answer, json={"errorMessage": "private-detail"})
+        return httpx.Response(200, json=answer)
+
+    transport = httpx.MockTransport(handler)
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+    async with Client(server) as client:
+        return await client.call_tool(
+            "remove_tags_from_bookmarks", {"updates": updates}
+        )
+
+
+@pytest.mark.asyncio
+async def test_server_removes_tags_one_bookmark_at_a_time_and_keeps_the_others() -> None:
+    requests: list[tuple[str, str, object]] = []
+
+    result = await remove_tags_answered_by(
+        [
+            bookmark_with_tags(1, ["a", "keep", "b"]),
+            bookmark_with_tags(1, ["keep"]),
+            bookmark_with_tags(2, ["keep"]),
+            bookmark_with_tags(3, ["a"]),
+            bookmark_with_tags(3, []),
+        ],
+        [
+            {"bookmark_id": 1, "tags": ["a"]},
+            {"bookmark_id": 2, "tags": ["x"]},
+            {"bookmark_id": 1, "tags": ["b"]},
+            {"bookmark_id": 3, "tags": ["a"]},
+        ],
+        requests,
+    )
+
+    assert requests == [
+        ("GET", "/rest/v1/raindrop/1", None),
+        ("PUT", "/rest/v1/raindrop/1", {"tags": ["keep"]}),
+        ("GET", "/rest/v1/raindrop/2", None),
+        ("GET", "/rest/v1/raindrop/3", None),
+        ("PUT", "/rest/v1/raindrop/3", {"tags": []}),
+    ]
+    assert result.structured_content == {
+        "removed": [1, 3],
+        "unchanged": [2],
+        "unconfirmed": [],
+        "not_applied": [],
+        "error": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Still holds the removed tag.
+        bookmark_with_tags(1, ["a", "keep"]),
+        # Lost the tag that stays.
+        bookmark_with_tags(1, []),
+        {"result": True},
+        {"result": True, "item": {"tags": None}},
+    ],
+)
+async def test_server_leaves_a_removal_unconfirmed_unless_the_answer_shows_it(
+    answer: dict[str, object],
+) -> None:
+    result = await remove_tags_answered_by(
+        [
+            bookmark_with_tags(1, ["a", "keep"]),
+            answer,
+            bookmark_with_tags(2, ["a"]),
+            bookmark_with_tags(2, []),
+            bookmark_with_tags(3, ["b"]),
+        ]
+    )
+
+    assert result.structured_content == {
+        "removed": [2],
+        "unchanged": [3],
+        "unconfirmed": [1],
+        "not_applied": [],
+        "error": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "arguments", "final_tags"),
+    [
+        (
+            "remove_tags_from_bookmarks",
+            {"updates": [{"bookmark_id": 1, "tags": ["b"]}]},
+            ["keep"],
+        ),
+        (
+            "add_tags_to_bookmarks",
+            {"updates": [{"bookmark_id": 1, "collection_id": 10, "tags": ["new"]}]},
+            ["b", "keep", "new"],
+        ),
+        ("update_bookmark", {"bookmark_id": 1, "tags": ["x"]}, ["x"]),
+    ],
+)
+async def test_server_serializes_tag_writes_on_one_bookmark_with_a_removal(
+    tool: str,
+    arguments: dict[str, object],
+    final_tags: list[str],
+) -> None:
+    """Remove a from [a, b, keep] while another call writes tags of that bookmark:
+    in either order, both changes must last."""
+    tags = ["a", "b", "keep"]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal tags
+        if request.method == "GET":
+            read = list(tags)
+            # Without serializing, the other call writes meanwhile.
+            await asyncio.sleep(0.01)
+            return httpx.Response(200, json=bookmark_with_tags(1, read))
+        body = json.loads(request.content)
+        if request.url.path == "/rest/v1/raindrops/10":
+            tags = [*tags, *(tag for tag in body["tags"] if tag not in tags)]
+            return httpx.Response(200, json={"result": True, "modified": 1})
+        tags = body["tags"]
+        return httpx.Response(200, json=bookmark_with_tags(1, tags))
+
+    transport = httpx.MockTransport(handler)
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+    async with Client(server) as client:
+        removal, other = await asyncio.gather(
+            client.call_tool(
+                "remove_tags_from_bookmarks",
+                {"updates": [{"bookmark_id": 1, "tags": ["a"]}]},
+            ),
+            client.call_tool(tool, arguments),
+        )
+
+    assert tags == final_tags
+    assert not removal.is_error and not other.is_error
+
+
+REST_2_3 = [{"bookmark_id": 2, "tags": ["a"]}, {"bookmark_id": 3, "tags": ["a"]}]
+REST_3 = [{"bookmark_id": 3, "tags": ["a"]}]
+B2 = bookmark_with_tags(2, ["a"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "unconfirmed", "not_applied", "error"),
+    [
+        # The read failed, so nothing was sent for bookmark 2.
+        ([429], [], REST_2_3, "Raindrop.io API request failed with status 429."),
+        ([httpx.ReadTimeout], [], REST_2_3, "Unable to reach the Raindrop.io API."),
+        # The update was refused.
+        ([B2, 429], [], REST_2_3, "Raindrop.io API request failed with status 429."),
+        ([B2, {"result": False}], [], REST_2_3, "Raindrop.io API rejected the request."),
+        # The update may have gone through before the error.
+        ([B2, 503], [2], REST_3, "Raindrop.io API request failed with status 503."),
+        ([B2, httpx.ReadTimeout], [2], REST_3, "Unable to reach the Raindrop.io API."),
+    ],
+)
+async def test_server_stops_at_a_failed_tag_removal(
+    failure: list[object],
+    unconfirmed: list[int],
+    not_applied: list[dict[str, object]],
+    error: str,
+) -> None:
+    result = await remove_tags_answered_by(
+        [bookmark_with_tags(1, ["a"]), bookmark_with_tags(1, []), *failure]
+    )
+
+    assert result.structured_content == {
+        "removed": [1],
+        "unchanged": [],
+        "unconfirmed": unconfirmed,
+        "not_applied": not_applied,
+        "error": error,
+    }
+    assert "private-detail" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_server_reports_a_first_tag_removal_that_may_have_gone_through() -> None:
+    result = await remove_tags_answered_by(
+        [bookmark_with_tags(1, ["a"]), httpx.ReadTimeout]
+    )
+
+    assert not result.is_error
+    assert result.structured_content == {
+        "removed": [],
+        "unchanged": [],
+        "unconfirmed": [1],
+        "not_applied": REST_2_3,
+        "error": "Unable to reach the Raindrop.io API.",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answers", [[401], [httpx.ReadTimeout], [bookmark_with_tags(1, ["a"]), 401]]
+)
+async def test_server_returns_an_error_when_the_first_tag_removal_changed_nothing(
+    answers: list[object],
+) -> None:
+    result = await remove_tags_answered_by(answers)
+
+    assert result.is_error
+    assert result.content[0].text.startswith(
+        "Error executing tool remove_tags_from_bookmarks: "
+    )
+    assert "private-detail" not in result.model_dump_json()
+
+
 @pytest.mark.asyncio
 async def test_module_entry_point_serves_tools_over_stdio() -> None:
     parameters = StdioServerParameters(
@@ -835,6 +1092,7 @@ async def test_module_entry_point_serves_tools_over_stdio() -> None:
         "create_bookmark",
         "update_bookmark",
         "add_tags_to_bookmarks",
+        "remove_tags_from_bookmarks",
         "move_bookmarks",
         "create_collection",
         "update_collection",

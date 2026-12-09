@@ -104,6 +104,54 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   back-to-back calls.
 - The tool adds tags only and moves no bookmark, so it makes no collection check.
 
+## Removing tags
+
+- The REST API has no bulk update that removes some tags: in
+  `PUT /raindrops/{collectionId}`, `tags` appends, and an empty list removes every tag
+  of the bookmarks selected. `DELETE /tags/{collectionId}` removes a tag from every
+  bookmark, or from every bookmark of one collection, not from a selection.
+  Raindrop.io's own MCP server, in beta, has `remove_tags` in `update_bookmarks` for
+  selected bookmark IDs
+  ([developer-site#24](https://github.com/raindropio/developer-site/issues/24)). Its
+  developer docs call that server Pro-only; its help page gives free accounts a
+  limited version without text and semantic search. Whether `remove_tags` works on a
+  free account is not verified.
+- `remove_tags_from_bookmarks` therefore takes up to 50 updates of `bookmark_id`
+  and `tags`, merges those of one bookmark, and handles one bookmark at a time:
+  `GET /raindrop/{id}`, then `PUT /raindrop/{id}` with its tags minus the removed
+  ones, in their order. A bookmark without any of the tags gets no `PUT`. Tags
+  match exactly, as the bookmark holds them.
+- The read keeps tags the agent did not see, such as one added since its search.
+  Another tag write to the bookmark between the read and the write would be lost,
+  such as a second removal, `add_tags_to_bookmarks` or `update_bookmark` with
+  `tags`. These three tools hold a lock per bookmark ID: the removal from its read
+  to the end of its write, the others for their request. `add_tags_to_bookmarks`
+  takes the locks of a group's bookmarks in ID order, so no two calls deadlock. That
+  covers this server's own calls: it runs as one stdio process.
+  A change made elsewhere between the read and the write, as in the app, is still
+  overwritten: the documented API has no conditional update. Reading from search
+  results instead would save requests, but use a snapshot that can be older.
+- Two requests a bookmark make 50 bookmarks 100 requests, within the documented
+  120 a minute; calls in quick succession share that limit and can get a 429.
+  3,193 bookmarks that all need the change take 6,386 requests, at least 53 minutes.
+- `removed` lists the bookmarks whose `PUT` answer holds the updated bookmark
+  without the removed tags and with all the tags kept, and `unchanged` those without
+  the tags. A `PUT` that succeeds but whose answer still shows a removed tag, lacks
+  a kept one or has no tag list puts the bookmark in `unconfirmed`, and the tool
+  goes on.
+- Against the live API (2026-12-09): the `PUT /raindrop/{id}` answer held the updated
+  bookmark with its tags, so removals came back `removed`; `tags: []` cleared a
+  bookmark's last tag; a bookmark without the tags got no write, its `lastUpdate`
+  stayed at `created`; and a repeated call returned every bookmark as `unchanged`.
+- It stops at the first failure. `unconfirmed` then also gets the bookmark whose
+  `PUT` failed with a timeout, another network error or a 5xx, and `not_applied` the
+  updates of the bookmark that was refused or whose read failed and of those not
+  reached. Both `unconfirmed` and `not_applied` can be sent again: the tool reads
+  each bookmark first, so a removal that went through comes back as `unchanged`.
+  When the first bookmark fails before its `PUT` could have gone through, the tool
+  returns the error.
+- It changes only tags and moves no bookmark, so it makes no collection check.
+
 ## Moving bookmarks in bulk
 
 - `move_bookmarks` sends one `PUT /raindrops/{collection_id}` with

@@ -14,6 +14,7 @@ that never touch a real account.
 | --- | --- | --- |
 | `list_collections` | Read | List root and nested collections. |
 | `list_tags` | Read | List tag names and bookmark counts, optionally for one collection. |
+| `search_collection_icons` | Read | Find icon URLs in Raindrop.io's library for a collection cover. |
 | `search_bookmarks` | Read | List bookmarks or search with Raindrop.io's native syntax. |
 | `get_bookmark` | Read | Get one bookmark by ID. |
 | `create_bookmark` | Write | Create a bookmark. |

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from types import TracebackType
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
@@ -181,6 +182,16 @@ class RaindropClient:
             f"raindrops/{collection_id}",
             params=params,
         )
+
+    async def search_collection_icons(self, query: str) -> dict[str, Any]:
+        """Search Raindrop.io's icon library for collection covers."""
+        text = query.strip()
+        # HTTPX resolves . and .. as path segments, which would call another endpoint.
+        if text in ("", ".", ".."):
+            raise InvalidArgumentError(
+                'Icon search text must not be empty, "." or "..".'
+            )
+        return await self._request("GET", f"collections/covers/{quote(text, safe='')}")
 
     async def get_bookmark(self, bookmark_id: int) -> dict[str, Any]:
         """Return one bookmark by its Raindrop.io ID."""

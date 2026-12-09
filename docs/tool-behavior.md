@@ -57,8 +57,12 @@ The [README](../README.md) keeps only the behavior needed for everyday use.
   (`-99`) are the account's own system collections and skip the check. Adding to
   a public or shared collection on purpose is done in the Raindrop.io app.
 - A collection's `cover` is a list holding one URL in the API, so the tool sends the
-  URL as `["<url>"]`. The documented API has no way to clear a cover or to search
-  Raindrop.io's icon library; the tool needs a URL to an image.
+  URL as `["<url>"]`. The documented API has no way to clear a cover; the tool needs
+  a URL to an image, which `search_collection_icons` can find.
+- `search_collection_icons` sends `GET /collections/covers/{text}`, with the text
+  percent-encoded in the path. Raindrop.io answers with icons grouped by source,
+  each with a PNG and sometimes an SVG URL; the tool returns the first 20 PNG URLs
+  with their source, and skips an icon without one.
 - `parent_id` maps to `{"parent": {"$id": ...}}`. The API documents no value that
   moves a collection back to the root, so the tool does not offer it.
 - `update_collection` returns `id`, `updated`, and `updated_fields` like

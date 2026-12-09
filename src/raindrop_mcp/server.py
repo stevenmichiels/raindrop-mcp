@@ -25,6 +25,8 @@ BookmarkSort = Literal[
 
 # Raindrop.io allows 10,000 characters; a page of 50 results stays small.
 SEARCH_EXCERPT_LENGTH = 300
+# An icon search returns icons from several sources; the first ones suffice.
+MAX_ICONS = 20
 
 READ_TOOL_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
@@ -57,6 +59,20 @@ class CollectionListResult(TypedDict):
     """Collection list returned by the MCP tool."""
 
     items: list[CollectionSummary]
+    count: int
+
+
+class CollectionIcon(TypedDict):
+    """An icon's PNG URL and the library it comes from."""
+
+    source: str
+    url: str
+
+
+class CollectionIconSearchResult(TypedDict):
+    """Icons found and the number returned."""
+
+    items: list[CollectionIcon]
     count: int
 
 
@@ -318,6 +334,31 @@ def create_server(client_factory: ClientFactory | None = None) -> MCPServer:
             for item in _response_items(payload, resource="collections")
         ]
         return {"items": items, "count": len(items)}
+
+    @server.tool(annotations=READ_TOOL_ANNOTATIONS)
+    async def search_collection_icons(query: str) -> CollectionIconSearchResult:
+        """Search Raindrop.io's icon library for collection covers, such as "plant".
+
+        Returns at most 20 icons as PNG URLs; pass one to update_collection as cover.
+        """
+        async with factory() as client:
+            payload = await client.search_collection_icons(query)
+        icons: list[CollectionIcon] = []
+        for source in _response_items(payload, resource="icons"):
+            title = source.get("title")
+            source_icons = source.get("icons")
+            if not isinstance(title, str) or not isinstance(source_icons, list):
+                raise RaindropAPIError(
+                    "Raindrop.io API returned an unexpected icons response."
+                )
+            # Some icons may come as SVG only; a cover needs the PNG.
+            icons.extend(
+                {"source": title, "url": icon["png"]}
+                for icon in source_icons
+                if isinstance(icon, dict) and isinstance(icon.get("png"), str)
+            )
+        icons = icons[:MAX_ICONS]
+        return {"items": icons, "count": len(icons)}
 
     @server.tool(annotations=READ_TOOL_ANNOTATIONS)
     async def list_tags(collection_id: int = 0) -> TagListResult:

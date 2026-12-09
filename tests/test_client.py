@@ -162,6 +162,36 @@ async def test_search_bookmarks_defaults_to_relevance_for_a_query() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_collection_icons_encodes_the_text_in_the_path() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path.decode())
+        return httpx.Response(200, json={"result": True, "items": []})
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        await client.search_collection_icons(" kamer plant/../x ")
+
+    assert seen == ["/rest/v1/collections/covers/kamer%20plant%2F..%2Fx"]
+
+
+@pytest.mark.asyncio
+# HTTPX resolves . and .. as path segments, which would call another endpoint.
+@pytest.mark.parametrize("query", ["  ", ".", " .. "])
+async def test_search_collection_icons_rejects_blank_text_and_dot_segments(
+    query: str,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("No request should be sent.")
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError) as exc_info:
+            await client.search_collection_icons(query)
+
+    assert str(exc_info.value) == 'Icon search text must not be empty, "." or "..".'
+
+
+@pytest.mark.asyncio
 async def test_get_bookmark_uses_single_raindrop_endpoint() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"

@@ -27,6 +27,7 @@ async def test_server_exposes_required_tools() -> None:
     assert set(tools_by_name) == {
         "list_collections",
         "list_tags",
+        "search_collection_icons",
         "search_bookmarks",
         "get_bookmark",
         "create_bookmark",
@@ -40,6 +41,7 @@ async def test_server_exposes_required_tools() -> None:
     } == {
         "list_collections": {"readOnlyHint": True, "openWorldHint": True},
         "list_tags": {"readOnlyHint": True, "openWorldHint": True},
+        "search_collection_icons": {"readOnlyHint": True, "openWorldHint": True},
         "search_bookmarks": {"readOnlyHint": True, "openWorldHint": True},
         "get_bookmark": {"readOnlyHint": True, "openWorldHint": True},
         "create_bookmark": {
@@ -547,6 +549,58 @@ async def test_server_returns_compact_collection_update_result() -> None:
     assert seen_request.url.path == "/rest/v1/collection/7"
 
 
+@pytest.mark.asyncio
+async def test_server_returns_at_most_twenty_icon_png_urls() -> None:
+    icons8 = [{"png": f"https://icons.example/{n}.png"} for n in range(15)]
+    iconfinder = [
+        {"svg": "https://icons.example/svg-only.svg"},
+        *(
+            {"png": f"https://finder.example/{n}.png", "svg": "https://x.svg"}
+            for n in range(10)
+        ),
+    ]
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "result": True,
+                "items": [
+                    {"title": "Icons8", "icons": icons8},
+                    {"title": "Iconfinder", "icons": iconfinder},
+                ],
+            },
+        )
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool("search_collection_icons", {"query": "plant"})
+
+    assert result.structured_content is not None
+    assert result.structured_content["count"] == 20
+    items = result.structured_content["items"]
+    assert items[0] == {"source": "Icons8", "url": "https://icons.example/0.png"}
+    assert items[15] == {"source": "Iconfinder", "url": "https://finder.example/0.png"}
+    assert len(items) == 20
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "items",
+    [None, [{"title": "Icons8"}], [{"title": 8, "icons": []}], ["Icons8"]],
+)
+async def test_server_rejects_invalid_icon_responses(items: object) -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"result": True, "items": items})
+    )
+    server = create_server(lambda: RaindropClient("test-token", transport=transport))
+
+    async with Client(server) as client:
+        result = await client.call_tool("search_collection_icons", {"query": "plant"})
+
+    assert result.is_error
+
+
 TAG_UPDATES: list[dict[str, object]] = [
     {"bookmark_id": 1, "collection_id": 10, "tags": ["b", "a"]},
     {"bookmark_id": 2, "collection_id": 20, "tags": ["a"]},
@@ -699,6 +753,7 @@ async def test_module_entry_point_serves_tools_over_stdio() -> None:
     assert {tool.name for tool in tools.tools} == {
         "list_collections",
         "list_tags",
+        "search_collection_icons",
         "search_bookmarks",
         "get_bookmark",
         "create_bookmark",

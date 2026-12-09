@@ -86,8 +86,8 @@ approval_mode = "approve"
 approval_mode = "approve"
 ```
 
-Restart Codex after saving. The listed read tools are approved automatically;
-create and update still require write approval.
+Restart Codex after saving. The listed read tools are approved automatically; the
+write tools still require approval.
 
 ## Security
 
